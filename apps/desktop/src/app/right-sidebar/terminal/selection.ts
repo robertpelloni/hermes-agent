@@ -1,6 +1,9 @@
 import type { ITheme, Terminal } from '@xterm/xterm'
 import type { CSSProperties } from 'react'
 
+import { browserUiScale } from '@/lib/browser-zoom'
+import { isComposerChord } from '@/lib/keybinds/chords'
+import { isMacPlatform } from '@/lib/platform'
 import type { DesktopTerminalPalette } from '@/themes/types'
 
 // VS Code's default integrated-terminal palette (terminalColorRegistry.ts) — a
@@ -78,8 +81,8 @@ export function terminalTheme(mode: 'light' | 'dark', palette?: DesktopTerminalP
   return overlay as ITheme
 }
 
-// Resolve --ui-editor-surface-background (a color-mix on the skin seed) to a
-// concrete rgb for the WebGL renderer + contrast clamp. Custom props don't
+// Resolve --ui-terminal-surface-background (a color-mix on the skin seed) to a
+// concrete color for the WebGL renderer + contrast clamp. Custom props don't
 // resolve via getComputedStyle, so probe a real background-color. Read AFTER
 // applyTheme repaints (mount / rAF post-change) or it lags a frame behind.
 export function resolveSurfaceColor(fallback: string): string {
@@ -89,7 +92,7 @@ export function resolveSurfaceColor(fallback: string): string {
 
   const probe = document.createElement('span')
   probe.style.cssText =
-    'position:absolute;visibility:hidden;pointer-events:none;background-color:var(--ui-editor-surface-background)'
+    'position:absolute;visibility:hidden;pointer-events:none;background-color:var(--ui-terminal-surface-background)'
   document.body.appendChild(probe)
   const resolved = getComputedStyle(probe).backgroundColor
   probe.remove()
@@ -97,12 +100,13 @@ export function resolveSurfaceColor(fallback: string): string {
   return resolved && resolved !== 'rgba(0, 0, 0, 0)' ? resolved : fallback
 }
 
-export const isMacPlatform = () => navigator.platform.toLowerCase().includes('mac')
+export { isMacPlatform }
 
-export function isAddSelectionShortcut(event: KeyboardEvent) {
-  const mod = isMacPlatform() ? event.metaKey : event.ctrlKey
-
-  return mod && !event.shiftKey && event.key.toLowerCase() === 'l'
+/** Whether this terminal session should own a global ⌘/Ctrl+L keydown.
+ *  `active` gates the fanout: every open tab stays mounted, so an inactive
+ *  tab must never claim the press (#76116). */
+export function shouldOwnAddSelectionShortcut(event: KeyboardEvent, opts: { active: boolean; hasSelection: boolean }) {
+  return opts.active && opts.hasSelection && isComposerChord(event)
 }
 
 export function terminalSelectionLabel(term: Terminal, shellName: string, text: string) {
@@ -127,10 +131,16 @@ export function terminalSelectionAnchor(host: HTMLDivElement): CSSProperties | n
     return null
   }
 
-  const hostRect = host.getBoundingClientRect()
+  const parent = host.parentElement
+  const parentRect = parent?.getBoundingClientRect()
+  const anchor = parent && parentRect && parentRect.width > 0 && parentRect.height > 0 ? parent : host
+  const anchorRect = anchor === parent && parentRect ? parentRect : host.getBoundingClientRect()
+  const scale = browserUiScale(anchor, anchorRect)
+  const width = anchorRect.width > 0 ? anchorRect.width / scale : host.clientWidth
+  const height = anchorRect.height > 0 ? anchorRect.height / scale : host.clientHeight
   const buttonWidth = 128
-  const left = Math.min(Math.max(rect.left - hostRect.left, 8), Math.max(8, host.clientWidth - buttonWidth - 8))
-  const top = Math.min(Math.max(rect.bottom - hostRect.top + 4, 8), Math.max(8, host.clientHeight - 34))
+  const left = Math.min(Math.max((rect.left - anchorRect.left) / scale, 8), Math.max(8, width - buttonWidth - 8))
+  const top = Math.min(Math.max((rect.bottom - anchorRect.top) / scale + 4, 8), Math.max(8, height - 34))
 
   return { left, top }
 }
