@@ -756,6 +756,7 @@ export interface AutoDrainInput {
   isBusy: boolean
   /** The user explicitly halted this session's queue (Stop / Esc). */
   parked?: boolean
+  isConnected: boolean
   queueLength: number
 }
 
@@ -775,9 +776,12 @@ export interface AutoDrainInput {
  * resumes, sends, edits, or deletes them. Interrupts that exist to reach the
  * queue faster (send-now-while-busy) never park, so they keep draining through
  * this same gate.
+  * Gated on `isConnected` so a draft queued while the gateway is closed (a
+ * post-boot reconnect keeps the composer editable) waits instead of spinning
+ * failed sends, then flushes the moment the socket reopens. (ported fix)
  */
-export const shouldAutoDrain = ({ isBusy, parked, queueLength }: AutoDrainInput): boolean =>
-  !isBusy && !parked && queueLength > 0
+export const shouldAutoDrain = ({ isBusy, parked, isConnected, queueLength }: AutoDrainInput): boolean =>
+  !isBusy && !parked && isConnected && queueLength > 0
 
 /** Auto-drain attempts for one entry before we stop retrying and toast. The
  * entry stays queued for a manual send; a remount/reconnect resets the count. */

@@ -642,9 +642,13 @@ def _is_nix(p: str) -> bool:
 def _py_irrelevant(p: str) -> bool:
     if p.startswith(_PY_RELEVANT_SITE) or p in _PY_RELEVANT_CONTRACT_FILES:
         return False
+    # Root npm manifests are NOT python-irrelevant: several Python invariant
+    # tests read package.json / package-lock.json (tap-cluster, electron pin,
+    # lazy-deps, lockfile churn), so a lockfile-only change can break the Python
+    # suite. Omitting them is what let #63970 merge green then redden main.
     return (
         _is_docs(p)
-        or p in _ROOT_NPM
+        or p in _ROOT_NPM - {"package.json"}  # package.json stays python-relevant (see comment above)
         or p.startswith(_PY_SKIP)
         or p.startswith(_DOCKER_META)
         or _is_nix(p)

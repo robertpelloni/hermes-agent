@@ -131,6 +131,10 @@ CASES = {
     "ui-tui → frontend": (["ui-tui/src/entry.ts"], _lanes(frontend=True)),
     # Lockfile bump shifts every TS package's tree, but not the Python suite.
     "root lockfile → frontend, not python": (["pnpm-lock.yaml"], _lanes(frontend=True, npm_lock=True, docker=True, nix=True)),
+    # package.json is the exception: Python invariant tests read it (checkpoint
+    # manager, LSP fixtures), and a manifest-only PR that skips python is the
+    # #63970 "merge green then redden main" class (ported fix, 2026-12-06).
+    "root package.json → python + frontend": (["package.json"], _lanes(python=True, frontend=True, docker=True, nix=True)),
     # The workspace config (overrides, release-age policy) shifts the same trees.
     "workspace config → frontend, not python": (["pnpm-workspace.yaml"], _lanes(frontend=True, docker=True, nix=True)),
     "nested lockfile → npm_lock": (["website/package-lock.json"], _lanes(site=True, npm_lock=True)),

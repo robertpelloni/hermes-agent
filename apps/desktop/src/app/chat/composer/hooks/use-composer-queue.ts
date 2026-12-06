@@ -91,6 +91,7 @@ interface UseComposerQueueArgs {
   clearDraft: () => void
   draftRef: RefObject<string>
   focusInput: () => void
+  gatewayConnected: boolean
   loadIntoComposer: (text: string, attachments: ComposerAttachment[]) => void
   onCancel: ChatBarProps['onCancel']
   onSteer: ChatBarProps['onSteer']
@@ -127,6 +128,7 @@ export function useComposerQueue({
   clearDraft,
   draftRef,
   focusInput,
+  gatewayConnected,
   loadIntoComposer,
   onCancel,
   onSteer,
@@ -733,7 +735,7 @@ export function useComposerQueue({
   const autoDrainNext = useCallback(() => {
     // A planned transition of the profile's backend holds the queue like a running turn; it drains once
     // the transition has completed.
-    if (backendSwitching || busy || queueParked || drainingQueueRef.current || !activeQueueSessionKey) {
+    if (backendSwitching || busy || queueParked || !gatewayConnected || drainingQueueRef.current || !activeQueueSessionKey) {
       return
     }
 
@@ -782,7 +784,7 @@ export function useComposerQueue({
       cancelled = true
       clearTimeout(retryTimer)
     }
-  }, [activeQueueSessionKey, backendSwitching, busy, pickDrainHead, queueParked, queuedPrompts, runDrain, t])
+  }, [activeQueueSessionKey, backendSwitching, busy, gatewayConnected, pickDrainHead, queueParked, queuedPrompts, runDrain, t])
 
   // Re-key on a runtime session-id change. A stable stored id (queueSessionKey)
   // never churns, so a change there is a real session switch and must NOT
@@ -807,8 +809,9 @@ export function useComposerQueue({
   }, [activeQueueSessionKey, runtimeKeyed])
 
   // Queued turns flow whenever the session is idle — on the busy→false settle
-  // edge, on mount/reconnect, and after a re-key — so a swallowed edge can't
-  // strand them. A park (explicit Stop/Esc) is the one gate: those entries wait
+  // edge, on mount/reconnect, on the socket reopening (queued drafts from a
+  // disconnected composer flush the moment the gateway reopens), and after a
+  // re-key — so a swallowed edge can't strand them. A park (explicit Stop/Esc) is the one gate: those entries wait
   // for the user. To cancel queued turns, the user deletes them from the panel.
   useEffect(() => {
     // Match the background drainer: preserve the retry budget while session
@@ -819,10 +822,10 @@ export function useComposerQueue({
 
     // A reply paused for an automatic continuation (store/paused-replies.ts) holds the queue like a running turn:
     // the queued send goes after the continuation, not into it.
-    if (shouldAutoDrain({ isBusy: busy || replyPaused, parked: queueParked, queueLength: queuedPrompts.length })) {
+    if (shouldAutoDrain({ isBusy: busy || replyPaused, parked: queueParked, isConnected: gatewayConnected, queueLength: queuedPrompts.length })) {
       return autoDrainNext()
     }
-  }, [autoDrainNext, busy, drainRetryTick, queueParked, queuedPrompts.length, replyPaused, sessionsLoading])
+  }, [autoDrainNext, busy, drainRetryTick, gatewayConnected, queueParked, queuedPrompts.length, replyPaused, sessionsLoading])
 
   // Queue-edit cleanup: on session swap the scope effect already stashed the
   // edit snapshot; only restore into the composer when still on the same scope.
