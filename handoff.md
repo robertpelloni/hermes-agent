@@ -18,6 +18,10 @@
 - `pkg/skill` is in-memory only — no filesystem discovery, and nothing references it from `pkg/agent`/`cmd`. `skills/` is SKILL.md-frontmatter format, so todo.md's "discovers .py files" wording is stale; the real gap is SKILL.md discovery.
 - `pkg/agent` `DefaultConfig` hardcodes model/provider; `HERMES_MODEL`/`HERMES_PROVIDER` are never read in Go. `HERMES_PORT` is done (`cmd/hermes/main.go:243`).
 
+## cycle 6 shipped (verified)
+- Skill discovery wired into the agent loop: `pkg/agent` loads `Config.SkillsDir` (`HERMES_SKILLS_DIR`, default `skills/`) at construction, records load failures via `SkillLoadError` instead of failing, lists discovered skills in the system prompt, and reports the count in `Run`. `go vet` + `go test` green for agent/skill/gateway/cmd (incl. `cmd/hermes` 3.8s). Pushed synchronously — `origin/main` = `3f462a1` (read back in the same call; background pushes die with the turn, foreground pushes land).
+- Baseline #2: `hermes --version` PASS this time — the cycle-2 uv sha mismatch was transient; pin untouched. `just` gates still really FAIL (CRLF), whatever the old summary said.
+
 ## cycle 4 shipped (verified)
 - Push confirmed landed: `origin/main` = `35fccde` (read back via `git ls-remote`; one duplicate push attempt was rejected by the remote because the first had already landed — no work lost).
 - `pkg/gateway`: `CLIPlatform` now reads one message per line from stdin, dispatches to the agent, writes responses to stdout; `/quit`/`/exit` ends the session; loop runs behind `Start`'s existing contract. Tests cover roundtrip, quit, handler-error recovery, and the no-handler ready path. Next: wire skill discovery into the agent loop.
