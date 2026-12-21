@@ -14,13 +14,17 @@ import (
 	"github.com/robertpelloni/hermes-agent/pkg/ai"
 	"github.com/robertpelloni/hermes-agent/pkg/aiclient"
 	"github.com/robertpelloni/hermes-agent/pkg/prompttemplates"
+	"github.com/robertpelloni/hermes-agent/pkg/skill"
 	"github.com/robertpelloni/hermes-agent/pkg/toolregistry"
 )
 
 // Agent is the core Hermes AI agent.
 type Agent struct {
-	config   Config
-	running  bool
+	config     Config
+	running    bool
+	skills     *skill.Repository
+	skillErr   error
+	skillCount int
 }
 
 // Config holds agent configuration.
@@ -35,6 +39,10 @@ type Config struct {
 	MaxIterations int
 	SystemPrompt  string
 	SessionTTL    time.Duration
+	// SkillsDir is walked for SKILL.md files at construction when
+	// non-empty. A missing/unreadable dir is recorded, not fatal:
+	// skill discovery must never stop the agent from starting.
+	SkillsDir string
 }
 
 // DefaultConfig returns a default agent configuration.
@@ -68,6 +76,9 @@ func DefaultConfig() Config {
 		MaxIterations: 10,
 		SystemPrompt:  systemPrompt,
 		SessionTTL:    24 * time.Hour,
+		// HERMES_SKILLS_DIR overrides; the default matches the
+		// checkout layout the launcher runs from (repo-root skills/).
+		SkillsDir: getEnvDefault("HERMES_SKILLS_DIR", "skills"),
 	}
 }
 
@@ -92,14 +103,61 @@ func getEnvDefaultInt(key string, fallback int) int {
 	return fallback
 }
 
-// New creates a new Hermes Agent.
+// New creates a new Hermes Agent. When the config names a skills
+// directory, discovery runs here so every consumer (CLI platform,
+// gateway, agent mode) sees the same loaded set; a load failure is
+// kept for inspection via SkillLoadError and never fails construction.
 func New(cfg Config) *Agent {
-	return &Agent{config: cfg, running: false}
+	a := &Agent{config: cfg, running: false, skills: skill.NewRepository()}
+	if cfg.SkillsDir != "" {
+		if n, err := a.skills.LoadDir(cfg.SkillsDir); err != nil {
+			a.skillErr = err
+		} else {
+			a.skillCount = n
+		}
+	}
+	return a
+}
+
+// Skills returns copies of the discovered skills, sorted by name.
+func (a *Agent) Skills() []*skill.Skill {
+	if a.skills == nil {
+		return nil
+	}
+	return a.skills.List()
+}
+
+// SkillCount reports how many skills the last load registered.
+func (a *Agent) SkillCount() int { return a.skillCount }
+
+// SkillLoadError returns the last discovery failure, if any.
+func (a *Agent) SkillLoadError() error { return a.skillErr }
+
+// LoadSkills (re)loads skills from dir, replacing the recorded
+// count/error. It returns how many skills were registered.
+func (a *Agent) LoadSkills(dir string) (int, error) {
+	if a.skills == nil {
+		a.skills = skill.NewRepository()
+	}
+	n, err := a.skills.LoadDir(dir)
+	if err != nil {
+		a.skillErr = err
+		return 0, err
+	}
+	a.skillErr = nil
+	a.skillCount = n
+	a.config.SkillsDir = dir
+	return n, nil
 }
 
 // Run starts the agent's main loop (no-op for now; the agent is driven per-message).
 func (a *Agent) Run(ctx context.Context) error {
 	fmt.Printf("[hermes] Agent ready: model=%s provider=%s baseURL=%s\n", a.config.Model, a.config.Provider, a.config.BaseURL)
+	if a.skillCount > 0 {
+		fmt.Printf("[hermes] Skills loaded: %d from %s\n", a.skillCount, a.config.SkillsDir)
+	} else if a.skillErr != nil {
+		fmt.Fprintf(os.Stderr, "[hermes] warning: skill discovery failed: %v\n", a.skillErr)
+	}
 	a.running = true
 	return nil
 }
@@ -558,13 +616,39 @@ func assistantTurnMessage(text string, toolCalls []ai.ToolCallData) ai.Message {
 func (a *Agent) buildInitialMessages(userText string) []ai.Message {
 	messages := make([]ai.Message, 0, 4)
 
-	// Add system prompt
-	messages = append(messages, ai.NewTextMessage("system", a.config.SystemPrompt))
+	// Add system prompt. Discovered skills are listed by name and
+	// description so the model knows they exist; with none loaded the
+	// prompt is byte-identical to before discovery was wired in.
+	messages = append(messages, ai.NewTextMessage("system", a.config.SystemPrompt+skillsPromptSuffix(a.Skills())))
 
 	// Add user message
 	messages = append(messages, ai.NewTextMessage(ai.RoleUser, userText))
 
 	return messages
+}
+
+// skillsPromptSuffix renders the discovered-skill catalogue appended
+// to the system prompt. Sorted input (Repository.List) keeps the
+// prompt deterministic across turns.
+func skillsPromptSuffix(skills []*skill.Skill) string {
+	if len(skills) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n\nAvailable skills (SKILL.md):\n")
+	for _, s := range skills {
+		if s == nil {
+			continue
+		}
+		b.WriteString("- ")
+		b.WriteString(s.Name)
+		if s.Description != "" {
+			b.WriteString(": ")
+			b.WriteString(s.Description)
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
 }
 
 // buildToolDefinitions converts registered tools into AI-compatible definitions.

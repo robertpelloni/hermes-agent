@@ -2,6 +2,9 @@ package agent
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/robertpelloni/hermes-agent/pkg/ai"
@@ -267,6 +270,64 @@ func TestDefaultConfigHonoursModelProviderEnv(t *testing.T) {
 	if cfg.Model != "gpt-test" || cfg.Provider != "openai-test" {
 		t.Fatalf("env override = %q/%q, want gpt-test/openai-test", cfg.Model, cfg.Provider)
 	}
+}
+
+func TestNewLoadsSkillsFromDir(t *testing.T) {
+	dir := t.TempDir()
+	// Fixtures mirror the repo's SKILL.md frontmatter format.
+	writeTestSkill(t, dir+"/cat/alpha/SKILL.md", "---\nname: alpha\ndescription: first skill\n---\nbody\n")
+	writeTestSkill(t, dir+"/cat/beta/SKILL.md", "---\nname: beta\n---\nbody\n")
+
+	a := New(Config{SystemPrompt: "base", SkillsDir: dir})
+	if a.SkillLoadError() != nil {
+		t.Fatalf("SkillLoadError = %v, want nil", a.SkillLoadError())
+	}
+	if a.SkillCount() != 2 {
+		t.Fatalf("SkillCount = %d, want 2", a.SkillCount())
+	}
+	skills := a.Skills()
+	if len(skills) != 2 || skills[0].Name != "alpha" || skills[1].Name != "beta" {
+		t.Fatalf("Skills = %v, want [alpha beta]", skills)
+	}
+	msgs := a.buildInitialMessages("hi")
+	if len(msgs) == 0 || !strings.Contains(textOf(t, msgs[0]), "base\n\nAvailable skills (SKILL.md):\n- alpha: first skill\n- beta\n") {
+		t.Fatalf("system prompt = %q, want base + skill catalogue", textOf(t, msgs[0]))
+	}
+}
+
+func TestNewMissingSkillsDirRecordsErrorNotFatal(t *testing.T) {
+	a := New(Config{SystemPrompt: "base", SkillsDir: t.TempDir() + "/missing"})
+	if a.SkillLoadError() == nil {
+		t.Fatal("SkillLoadError = nil, want recorded discovery failure")
+	}
+	if a.SkillCount() != 0 {
+		t.Fatalf("SkillCount = %d, want 0", a.SkillCount())
+	}
+	msgs := a.buildInitialMessages("hi")
+	if got := textOf(t, msgs[0]); got != "base" {
+		t.Fatalf("system prompt = %q, want unchanged base prompt", got)
+	}
+}
+
+func writeTestSkill(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+}
+
+func textOf(t *testing.T, msg ai.Message) string {
+	t.Helper()
+	for _, c := range msg.Content {
+		if c.Type == ai.ContentTypeText {
+			return c.Text
+		}
+	}
+	t.Fatalf("message has no text content: %+v", msg)
+	return ""
 }
 
 func TestRunConversationZeroIterationsReturnsError(t *testing.T) {
