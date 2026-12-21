@@ -8,6 +8,8 @@ import (
     "fmt"
     "io"
     "net/http"
+    "os"
+    "strings"
     "time"
 
     "github.com/robertpelloni/hermes-agent/pkg/toolregistry"
@@ -29,16 +31,34 @@ func init() {
     })
 }
 
-// request payload for Ollama's /api/chat endpoint (simplified for run)
-type ollamaChatRequest struct {
+// Request payload for Ollama's /api/generate endpoint. The prompt/stream
+// fields and the streamed response field belong to /api/generate; /api/chat
+// takes a messages array and returns message.content instead.
+type ollamaGenerateRequest struct {
     Model  string `json:"model"`
     Prompt string `json:"prompt"`
     Stream bool   `json:"stream"`
 }
 
-type ollamaChatChunk struct {
+type ollamaGenerateChunk struct {
     Response string `json:"response"`
     Done     bool   `json:"done"`
+    Error    string `json:"error"`
+}
+
+const maxOllamaErrorBytes = 4096
+
+const maxOllamaOutputBytes = 2 << 20 // 2 MiB of streamed response text
+
+func ollamaBaseURL() string {
+    host := strings.TrimSpace(os.Getenv("OLLAMA_HOST"))
+    if host == "" {
+        return "http://127.0.0.1:11434"
+    }
+    if !strings.Contains(host, "://") {
+        host = "http://" + host
+    }
+    return strings.TrimRight(host, "/")
 }
 
 func ollamaRunNativeHandler(args map[string]any, ctx map[string]any) (any, error) {
@@ -47,9 +67,10 @@ func ollamaRunNativeHandler(args map[string]any, ctx map[string]any) (any, error
         return nil, fmt.Errorf("missing 'model'")
     }
     model, ok := modelRaw.(string)
-    if !ok || model == "" {
+    if !ok || strings.TrimSpace(model) == "" {
         return nil, fmt.Errorf("'model' must be a non‑empty string")
     }
+    model = strings.TrimSpace(model)
     promptRaw, ok := args["prompt"]
     if !ok {
         return nil, fmt.Errorf("missing 'prompt'")
@@ -58,9 +79,13 @@ func ollamaRunNativeHandler(args map[string]any, ctx map[string]any) (any, error
     if !ok {
         return nil, fmt.Errorf("'prompt' must be a string")
     }
+    prompt = strings.TrimSpace(prompt)
+    if prompt == "" {
+        return nil, fmt.Errorf("'prompt' must be a non-empty string")
+    }
 
     // Build request JSON
-    reqBody, err := json.Marshal(ollamaChatRequest{Model: model, Prompt: prompt, Stream: true})
+    reqBody, err := json.Marshal(ollamaGenerateRequest{Model: model, Prompt: prompt, Stream: true})
     if err != nil {
         return nil, fmt.Errorf("json marshal: %w", err)
     }
@@ -69,12 +94,7 @@ func ollamaRunNativeHandler(args map[string]any, ctx map[string]any) (any, error
     cctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
     defer cancel()
 
-    // Ollama default address – can be overridden via env var if needed.
-    baseURL := "http://127.0.0.1:11434"
-    if env := "OLLAMA_HOST"; env != "" {
-        // Not mandatory – placeholder for future extension.
-    }
-    endpoint := fmt.Sprintf("%s/api/chat", baseURL)
+    endpoint := fmt.Sprintf("%s/api/generate", ollamaBaseURL())
     request, err := http.NewRequestWithContext(cctx, http.MethodPost, endpoint, bytes.NewReader(reqBody))
     if err != nil {
         return nil, fmt.Errorf("create request: %w", err)
@@ -88,32 +108,52 @@ func ollamaRunNativeHandler(args map[string]any, ctx map[string]any) (any, error
     defer resp.Body.Close()
 
     if resp.StatusCode != http.StatusOK {
-        // Read body for a more helpful error message.
-        b, _ := io.ReadAll(resp.Body)
+        // Read a capped body for a more helpful error message.
+        b, _ := io.ReadAll(io.LimitReader(resp.Body, maxOllamaErrorBytes+1))
+        if len(b) > maxOllamaErrorBytes {
+            b = b[:maxOllamaErrorBytes]
+        }
         return nil, fmt.Errorf("ollama returned %d: %s", resp.StatusCode, string(b))
     }
 
     // Stream response line‑by‑line. Each line is a JSON object.
     scanner := bufio.NewScanner(resp.Body)
+    scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
     var buf bytes.Buffer
+    sawDone := false
     for scanner.Scan() {
         line := scanner.Bytes()
         if len(line) == 0 {
             continue
         }
-        var chunk ollamaChatChunk
+        var chunk ollamaGenerateChunk
         if err := json.Unmarshal(line, &chunk); err != nil {
             // If we cannot unmarshal we treat it as raw text fallback.
+            if buf.Len()+len(line) > maxOllamaOutputBytes {
+                return nil, fmt.Errorf("ollama response exceeds %d bytes", maxOllamaOutputBytes)
+            }
             buf.Write(line)
             continue
         }
+        // Ollama reports failures in-stream as {"error": "..."} with
+        // HTTP 200; ignoring that field returned empty success.
+        if chunk.Error != "" {
+            return nil, fmt.Errorf("ollama error: %s", chunk.Error)
+        }
+        if buf.Len()+len(chunk.Response) > maxOllamaOutputBytes {
+            return nil, fmt.Errorf("ollama response exceeds %d bytes", maxOllamaOutputBytes)
+        }
         buf.WriteString(chunk.Response)
         if chunk.Done {
+            sawDone = true
             break
         }
     }
     if err := scanner.Err(); err != nil {
         return nil, fmt.Errorf("reading stream: %w", err)
+    }
+    if !sawDone {
+        return nil, fmt.Errorf("ollama stream ended without done (partial response: %d bytes)", buf.Len())
     }
     return buf.String(), nil
 }

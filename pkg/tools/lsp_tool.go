@@ -2,6 +2,7 @@ package tools
 
 import (
     "fmt"
+    "math"
 
     "github.com/robertpelloni/hermes-agent/pkg/lspclient"
     "github.com/robertpelloni/hermes-agent/pkg/toolregistry"
@@ -22,6 +23,35 @@ func init() {
         Handler: lspHandler,
         Native:  true,
     })
+}
+
+const maxIntValue = int(^uint(0) >> 1)
+
+// parseLSPPosition validates one LSP position component (line or
+// character). Positions are 0-based non-negative integers, but model
+// JSON numbers arrive as float64, and the previous int(f) conversion
+// silently truncated 1.9 to 1 and passed -1 through, so gopls answered
+// for the wrong location instead of the tool reporting bad input.
+func parseLSPPosition(name string, raw any) (int, error) {
+    switch v := raw.(type) {
+    case int:
+        if v < 0 {
+            return 0, fmt.Errorf("'%s' must be a non-negative integer", name)
+        }
+        return v, nil
+    case int64:
+        if v < 0 || v > int64(maxIntValue) {
+            return 0, fmt.Errorf("'%s' must be a non-negative integer", name)
+        }
+        return int(v), nil
+    case float64:
+        if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v != math.Trunc(v) || v > float64(maxIntValue) {
+            return 0, fmt.Errorf("'%s' must be a non-negative integer", name)
+        }
+        return int(v), nil
+    default:
+        return 0, fmt.Errorf("'%s' must be an integer", name)
+    }
 }
 
 func lspHandler(args map[string]any, ctx map[string]any) (any, error) {
@@ -50,26 +80,20 @@ func lspHandler(args map[string]any, ctx map[string]any) (any, error) {
         if !ok {
             return nil, fmt.Errorf("missing 'line' for definition")
         }
-        line, ok := lineRaw.(int)
-        if !ok {
-            // Handle JSON float conversion
-            if lf, ok := lineRaw.(float64); ok {
-                line = int(lf)
-            } else {
-                return nil, fmt.Errorf("'line' must be an integer")
-            }
+        line, err := parseLSPPosition("line", lineRaw)
+        if err != nil {
+            return nil, err
         }
         charRaw, ok := args["character"]
         if !ok {
             return nil, fmt.Errorf("missing 'character' for definition")
         }
-        character, ok := charRaw.(int)
-        if !ok {
-            if cf, ok := charRaw.(float64); ok {
-                character = int(cf)
-            } else {
-                return nil, fmt.Errorf("'character' must be an integer")
-            }
+        character, err := parseLSPPosition("character", charRaw)
+        if err != nil {
+            return nil, err
+        }
+        if err := client.OpenDocument(uri); err != nil {
+            return nil, err
         }
         params := map[string]any{
             "textDocument": map[string]string{"uri": uri},
@@ -89,6 +113,9 @@ func lspHandler(args map[string]any, ctx map[string]any) (any, error) {
         uri, ok := uriRaw.(string)
         if !ok {
             return nil, fmt.Errorf("'uri' must be a string")
+        }
+        if err := client.OpenDocument(uri); err != nil {
+            return nil, err
         }
         // Request workspace diagnostics (gopls specific) or use textDocument/publishDiagnostics.
         params := map[string]any{

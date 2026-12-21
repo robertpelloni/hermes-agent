@@ -88,10 +88,8 @@ func (c *Catalog) MustRegister(contract ToolContract) {
 	}
 }
 
-// Count returns total registered contracts.
-func (c *Catalog) Count() int {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
+// countLocked returns total registered contracts. Caller must hold mu.
+func (c *Catalog) countLocked() int {
 	total := 0
 	for _, contracts := range c.bySource {
 		total += len(contracts)
@@ -99,10 +97,15 @@ func (c *Catalog) Count() int {
 	return total
 }
 
-// Sources returns sorted list of registered source names.
-func (c *Catalog) Sources() []string {
+// Count returns total registered contracts.
+func (c *Catalog) Count() int {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	return c.countLocked()
+}
+
+// sourcesLocked returns sorted registered source names. Caller must hold mu.
+func (c *Catalog) sourcesLocked() []string {
 	sources := make([]string, 0, len(c.bySource))
 	for source := range c.bySource {
 		sources = append(sources, source)
@@ -111,10 +114,16 @@ func (c *Catalog) Sources() []string {
 	return sources
 }
 
-// ContractsBySource returns all contracts from a source, sorted by name.
-func (c *Catalog) ContractsBySource(source string) []ToolContract {
+// Sources returns sorted list of registered source names.
+func (c *Catalog) Sources() []string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	return c.sourcesLocked()
+}
+
+// contractsBySourceLocked returns contracts from a source, sorted by name.
+// Caller must hold mu.
+func (c *Catalog) contractsBySourceLocked(source string) []ToolContract {
 	contracts := c.bySource[strings.TrimSpace(source)]
 	out := make([]ToolContract, 0, len(contracts))
 	for _, contract := range contracts {
@@ -122,6 +131,13 @@ func (c *Catalog) ContractsBySource(source string) []ToolContract {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
+}
+
+// ContractsBySource returns all contracts from a source, sorted by name.
+func (c *Catalog) ContractsBySource(source string) []ToolContract {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.contractsBySourceLocked(source)
 }
 
 // Lookup finds all contracts with the given name across sources.
@@ -316,9 +332,9 @@ func (c *Catalog) Summary() string {
 	out.WriteString("Tool Parity Catalog\n")
 	out.WriteString("===================\n\n")
 
-	sources := c.Sources()
+	sources := c.sourcesLocked()
 	for _, src := range sources {
-		contracts := c.ContractsBySource(src)
+		contracts := c.contractsBySourceLocked(src)
 		out.WriteString(fmt.Sprintf("Source: %s (%d tools)\n", src, len(contracts)))
 		for _, ct := range contracts {
 			status := string(ct.Status)
@@ -330,6 +346,6 @@ func (c *Catalog) Summary() string {
 		}
 		out.WriteString("\n")
 	}
-	out.WriteString(fmt.Sprintf("\nTotal: %d tools across %d harnesses\n", c.Count(), len(sources)))
+	out.WriteString(fmt.Sprintf("\nTotal: %d tools across %d harnesses\n", c.countLocked(), len(sources)))
 	return out.String()
 }

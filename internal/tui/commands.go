@@ -87,16 +87,30 @@ var CommandRegistry = []CommandDef{
 	},
 }
 
-// FindCommand looks up a command by name or alias.
+// cloneCommandDef copies a command definition, including its Aliases
+// slice, so a returned handle cannot rewrite the registry entry.
+// Handler func values are shared, as in the other registry clones.
+func cloneCommandDef(cmd CommandDef) CommandDef {
+	out := cmd
+	if cmd.Aliases != nil {
+		out.Aliases = append([]string(nil), cmd.Aliases...)
+	}
+	return out
+}
+
+// FindCommand looks up a command by name or alias. It returns a copy:
+// mutating the result does not rewrite CommandRegistry.
 func FindCommand(name string) *CommandDef {
 	name = strings.TrimPrefix(name, "/")
 	for _, cmd := range CommandRegistry {
 		if strings.EqualFold(cmd.Name, name) {
-			return &cmd
+			out := cloneCommandDef(cmd)
+			return &out
 		}
 		for _, alias := range cmd.Aliases {
 			if strings.EqualFold(alias, name) {
-				return &cmd
+				out := cloneCommandDef(cmd)
+				return &out
 			}
 		}
 	}
@@ -104,17 +118,38 @@ func FindCommand(name string) *CommandDef {
 }
 
 // FilterCommands returns commands matching the query (fuzzy-ish match).
+// Results are copies: mutating them does not rewrite CommandRegistry.
 func FilterCommands(query string) []CommandDef {
 	if query == "" {
-		return CommandRegistry
+		results := make([]CommandDef, 0, len(CommandRegistry))
+		for _, cmd := range CommandRegistry {
+			results = append(results, cloneCommandDef(cmd))
+		}
+		return results
 	}
 	query = strings.ToLower(query)
+	// A query may carry command arguments ("/skin mono" is typed in
+	// the palette as "skin mono"); matching is on the command name
+	// token only, the remainder is the selected command's argument.
+	if fields := strings.Fields(query); len(fields) > 0 {
+		query = fields[0]
+	}
 	var results []CommandDef
 	for _, cmd := range CommandRegistry {
-		if strings.Contains(strings.ToLower(cmd.Name), query) ||
+		matched := strings.Contains(strings.ToLower(cmd.Name), query) ||
 			strings.Contains(strings.ToLower(cmd.Description), query) ||
-			strings.Contains(strings.ToLower(cmd.Category), query) {
-			results = append(results, cmd)
+			strings.Contains(strings.ToLower(cmd.Category), query)
+		// FindCommand resolves aliases, so the palette filter must
+		// too: otherwise typing "exit", "cls", or "?" in the palette
+		// found nothing even though those names run the command.
+		for _, alias := range cmd.Aliases {
+			if matched {
+				break
+			}
+			matched = strings.Contains(strings.ToLower(alias), query)
+		}
+		if matched {
+			results = append(results, cloneCommandDef(cmd))
 		}
 	}
 	return results

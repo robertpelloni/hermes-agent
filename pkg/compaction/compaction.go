@@ -31,11 +31,24 @@ func (c *Compactor) ShouldCompact(messages []ai.Message) (bool, int) {
 // Compact performs lossy compression on the message list.
 // Always keeps the system prompt (first message) and the N most recent messages.
 func (c *Compactor) Compact(messages []ai.Message) []ai.Message {
-	if len(messages) <= c.KeepRecent+2 {
+	keepRecent := c.KeepRecent
+	if keepRecent < 0 {
+		keepRecent = 0
+	}
+	if len(messages) <= keepRecent+2 {
 		return messages
 	}
 
-	compacted := make([]ai.Message, 0, c.KeepRecent+2)
+	// Never start the kept window with a tool result: providers reject
+	// a tool result whose assistant tool call was summarized away.
+	// Walk back over every result of the same call so the call itself
+	// is kept with its results.
+	keepStart := len(messages) - keepRecent
+	for keepStart > 1 && keepStart < len(messages) && messages[keepStart].Role == ai.RoleTool {
+		keepStart--
+	}
+
+	compacted := make([]ai.Message, 0, keepRecent+2)
 
 	// Keep system prompt (index 0)
 	if len(messages) > 0 {
@@ -43,14 +56,28 @@ func (c *Compactor) Compact(messages []ai.Message) []ai.Message {
 	}
 
 	// Compress middle messages into a summary
-	compressed := c.summarizeMessages(messages[1 : len(messages)-c.KeepRecent])
+	compressed := c.summarizeMessages(messages[1:keepStart])
 
+	recentStart := keepStart
 	if compressed != "" {
-		compacted = append(compacted, ai.NewTextMessage(ai.RoleUser, compressed))
+		if keepStart < len(messages) && messages[keepStart].Role == ai.RoleUser {
+			// Merge the summary into the first kept user message:
+			// a separate summary would put two user messages in a
+			// row, which Anthropic and Google reject.
+			merged := messages[keepStart]
+			content := make([]ai.Content, 0, len(merged.Content)+1)
+			content = append(content, ai.Content{Type: ai.ContentTypeText, Text: compressed})
+			content = append(content, merged.Content...)
+			merged.Content = content
+			compacted = append(compacted, merged)
+			recentStart = keepStart + 1
+		} else {
+			compacted = append(compacted, ai.NewTextMessage(ai.RoleUser, compressed))
+		}
 	}
 
 	// Add recent messages
-	compacted = append(compacted, messages[len(messages)-c.KeepRecent:]...)
+	compacted = append(compacted, messages[recentStart:]...)
 
 	return compacted
 }
@@ -78,10 +105,7 @@ func (c *Compactor) summarizeMessages(messages []ai.Message) string {
 			default:
 				prefix = string(msg.Role) + ": "
 			}
-			text := content.Text
-			if len(text) > 300 {
-				text = text[:300] + "..."
-			}
+			text := ai.TruncateText(content.Text, 300)
 			lines = append(lines, prefix+text)
 		}
 	}

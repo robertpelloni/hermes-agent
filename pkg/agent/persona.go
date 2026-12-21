@@ -1,6 +1,9 @@
 package agent
 
-import "sync"
+import (
+	"sort"
+	"sync"
+)
 
 type Persona struct {
 	Name         string
@@ -60,9 +63,10 @@ func (pm *PersonaManager) GetActive() Persona {
 func (pm *PersonaManager) List() []string {
 	pm.mu.RLock()
 	defer pm.mu.RUnlock()
-	var names []string
+	names := make([]string, 0, len(pm.personas))
 	for name := range pm.personas {
 		names = append(names, name)
 	}
+	sort.Strings(names)
 	return names
 }

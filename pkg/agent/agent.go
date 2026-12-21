@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/robertpelloni/hermes-agent/pkg/ai"
@@ -72,9 +75,13 @@ func getEnvDefault(key, fallback string) string {
 }
 
 func getEnvDefaultInt(key string, fallback int) int {
-	if v := os.Getenv(key); v != "" {
-		var n int
-		if _, err := fmt.Sscanf(v, "%d", &n); err == nil {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		// Parse the whole value: Sscanf("%d") silently accepted a
+		// numeric prefix ("8000abc" became 8000), and a zero or
+		// negative threshold made maybeCompact compact every turn.
+		// Invalid or non-positive values fall back, matching
+		// pkg/compaction.New, which defaults a non-positive threshold.
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			return n
 		}
 	}
@@ -140,12 +147,8 @@ func (a *Agent) handleMessageStreamImpl(ctx context.Context, userText string, ch
 			return
 		}
 
-		type partialTool struct {
-			ID        string
-			Name      string
-			Arguments string
-		}
 		partials := make(map[int]*partialTool)
+		toolStartEmitted := make(map[string]bool)
 
 		for event := range stream {
 			switch event.Type {
@@ -166,39 +169,49 @@ func (a *Agent) handleMessageStreamImpl(ctx context.Context, userText string, ch
 			case "tool_call_delta":
 				if event.ToolCall != nil {
 					idx := -1
-					for i, pt := range partials {
-						if pt.ID == "" || pt.ID == event.ToolCall.ID {
+					if event.ToolCall.ID != "" {
+						for i, pt := range partials {
+							if pt.ID == event.ToolCall.ID {
+								idx = i
+								break
+							}
+						}
+					} else if len(partials) == 1 {
+						// A fragment with no ID can only belong to
+						// the single call seen so far.
+						for i := range partials {
 							idx = i
-							break
 						}
 					}
 					if idx < 0 {
 						idx = len(partials)
-					}
-					if _, exists := partials[idx]; !exists {
-						partials[idx] = &partialTool{ID: event.ToolCall.ID, Name: event.ToolCall.Name}
-						// Send tool start event
-						ch <- StreamEvent{
-							Type:     EventToolStart,
-							ToolName: event.ToolCall.Name,
-							ToolID:   event.ToolCall.ID,
-							ToolArgs: event.ToolCall.Arguments,
+						partials[idx] = &partialTool{ID: event.ToolCall.ID, Name: event.ToolCall.Name, Arguments: make(map[string]any)}
+						// Send tool start event once per call; the
+						// execution loop below must not repeat it.
+						if shouldEmitToolStart(toolStartEmitted, event.ToolCall.ID) {
+							ch <- StreamEvent{
+								Type:     EventToolStart,
+								ToolName: event.ToolCall.Name,
+								ToolID:   event.ToolCall.ID,
+								ToolArgs: event.ToolCall.Arguments,
+							}
 						}
+					}
+					pt := partials[idx]
+					if event.ToolCall.ID != "" {
+						pt.ID = event.ToolCall.ID
+					}
+					if event.ToolCall.Name != "" {
+						pt.Name = event.ToolCall.Name
+					}
+					for k, v := range event.ToolCall.Arguments {
+						pt.Arguments[k] = v
 					}
 				}
 
 			case "tool_call_complete":
 				if event.ToolCall != nil {
-					existing := false
-					for _, pt := range pendingToolCalls {
-						if pt.ID == event.ToolCall.ID {
-							existing = true
-							break
-						}
-					}
-					if !existing {
-						pendingToolCalls = append(pendingToolCalls, *event.ToolCall)
-					}
+					pendingToolCalls = appendCompletedToolCall(pendingToolCalls, *event.ToolCall)
 				}
 
 			case "usage":
@@ -212,53 +225,42 @@ func (a *Agent) handleMessageStreamImpl(ctx context.Context, userText string, ch
 			fmt.Printf("[hermes] LLM usage: %d in / %d out\n", usage.Input, usage.Output)
 		}
 
-		if assistantText != "" {
-			messages = append(messages, ai.NewTextMessage(ai.RoleAssistant, assistantText))
-		}
-
-		// Detect text-based tool calls
+		// Detect text-based tool calls before recording history, so
+		// the raw JSON/XML text is not also kept as assistant text.
+		textIsToolCall := false
 		if len(pendingToolCalls) == 0 && assistantText != "" {
 			if detected := detectTextToolCall(assistantText); detected != nil {
-				assistantText = "[tool_call: " + detected.Name + "]"
+				textIsToolCall = true
 				pendingToolCalls = append(pendingToolCalls, *detected)
 				fmt.Printf("[hermes] Detected text-based tool call: %s\n", detected.Name)
 			}
 		}
 
-		// Build remaining partial tool calls
+		// Build remaining partial tool calls. This must run even
+		// when no call arrived as complete, or a delta-only turn
+		// would fall through and be treated as the final answer.
+		pendingToolCalls = appendPartialToolCalls(pendingToolCalls, partials)
 		if len(pendingToolCalls) > 0 {
-			for _, pt := range partials {
-				alreadyIn := false
-				for _, tc := range pendingToolCalls {
-					if tc.ID == pt.ID {
-						alreadyIn = true
-						break
-					}
-				}
-				if !alreadyIn && pt.Name != "" {
-					args := make(map[string]any)
-					if pt.Arguments != "" {
-						if err := parseJSONArgs(pt.Arguments, &args); err != nil {
-							args["raw"] = pt.Arguments
-						}
-					}
-					pendingToolCalls = append(pendingToolCalls, ai.ToolCallData{
-						ID:        pt.ID,
-						Name:      pt.Name,
-						Arguments: args,
-					})
-				}
+			// Record text and tool calls as one assistant message
+			// before the results, so the next provider request is
+			// valid and roles still alternate.
+			recordText := assistantText
+			if textIsToolCall {
+				recordText = ""
 			}
+			messages = append(messages, assistantTurnMessage(recordText, pendingToolCalls))
 
 			// Execute each tool call, emitting events
 			for _, tc := range pendingToolCalls {
-				// Emit tool start if not already emitted
-				// (partial tool might not have emitted it via tool_call_delta)
-				ch <- StreamEvent{
-					Type:     EventToolStart,
-					ToolName: tc.Name,
-					ToolID:   tc.ID,
-					ToolArgs: tc.Arguments,
+				// Emit tool start only if the delta path did not
+				// already emit it for this call.
+				if shouldEmitToolStart(toolStartEmitted, tc.ID) {
+					ch <- StreamEvent{
+						Type:     EventToolStart,
+						ToolName: tc.Name,
+						ToolID:   tc.ID,
+						ToolArgs: tc.Arguments,
+					}
 				}
 
 				result, err := toolregistry.Global().Call(tc.Name, tc.Arguments, map[string]any{})
@@ -309,6 +311,7 @@ func (a *Agent) runConversation(ctx context.Context, userText string) (string, e
 
 	// Main conversation loop
 	var finalResponse string
+	foundFinal := false
 
 	for iter := 0; iter < a.config.MaxIterations; iter++ {
 		// Check compaction before each LLM call
@@ -335,11 +338,6 @@ func (a *Agent) runConversation(ctx context.Context, userText string) (string, e
 		}
 
 		// Accumulate tool call arguments by index
-		type partialTool struct {
-			ID        string
-			Name      string
-			Arguments string
-		}
 		partials := make(map[int]*partialTool)
 
 		for event := range stream {
@@ -353,32 +351,39 @@ func (a *Agent) runConversation(ctx context.Context, userText string) (string, e
 			case "tool_call_delta":
 				if event.ToolCall != nil {
 					idx := -1
-					for i, pt := range partials {
-						if pt.ID == "" || pt.ID == event.ToolCall.ID {
+					if event.ToolCall.ID != "" {
+						for i, pt := range partials {
+							if pt.ID == event.ToolCall.ID {
+								idx = i
+								break
+							}
+						}
+					} else if len(partials) == 1 {
+						// A fragment with no ID can only belong to
+						// the single call seen so far.
+						for i := range partials {
 							idx = i
-							break
 						}
 					}
 					if idx < 0 {
 						idx = len(partials)
+						partials[idx] = &partialTool{ID: event.ToolCall.ID, Name: event.ToolCall.Name, Arguments: make(map[string]any)}
 					}
-					if _, exists := partials[idx]; !exists {
-						partials[idx] = &partialTool{ID: event.ToolCall.ID, Name: event.ToolCall.Name}
+					pt := partials[idx]
+					if event.ToolCall.ID != "" {
+						pt.ID = event.ToolCall.ID
+					}
+					if event.ToolCall.Name != "" {
+						pt.Name = event.ToolCall.Name
+					}
+					for k, v := range event.ToolCall.Arguments {
+						pt.Arguments[k] = v
 					}
 				}
 
 			case "tool_call_complete":
 				if event.ToolCall != nil {
-					existing := false
-					for _, pt := range pendingToolCalls {
-						if pt.ID == event.ToolCall.ID {
-							existing = true
-							break
-						}
-					}
-					if !existing {
-						pendingToolCalls = append(pendingToolCalls, *event.ToolCall)
-					}
+					pendingToolCalls = appendCompletedToolCall(pendingToolCalls, *event.ToolCall)
 				}
 
 			case "usage":
@@ -393,57 +398,36 @@ func (a *Agent) runConversation(ctx context.Context, userText string) (string, e
 			fmt.Printf("[hermes] LLM usage: %d in / %d out\n", usage.Input, usage.Output)
 		}
 
-		// Add assistant message to history
-		if assistantText != "" {
-			messages = append(messages, ai.NewTextMessage(ai.RoleAssistant, assistantText))
-		}
-
-		// Handle tool calls – check both structured tool_calls and text-based tool calls
+		// Detect text-based tool calls before recording history, so
+		// the raw JSON/XML text is not also kept as assistant text.
+		// Some servers (e.g. FreeLLM) return tool calls as text JSON
+		// instead of structured tool_calls.
+		textIsToolCall := false
 		if len(pendingToolCalls) == 0 && assistantText != "" {
-			// Some servers (e.g. FreeLLM) return tool calls as text JSON instead of structured tool_calls
 			if detected := detectTextToolCall(assistantText); detected != nil {
-				// Clear the text since we're treating this as a tool call, not a text response
-				assistantText = "[tool_call: " + detected.Name + "]"
+				textIsToolCall = true
 				pendingToolCalls = append(pendingToolCalls, *detected)
 				fmt.Printf("[hermes] Detected text-based tool call: %s\n", detected.Name)
 			}
 		}
 
+		// Also check for tool calls accumulated from delta events
+		// that weren't emitted as complete. This must run even when
+		// no call arrived as complete, or a delta-only turn would
+		// fall through and be treated as the final answer.
+		pendingToolCalls = appendPartialToolCalls(pendingToolCalls, partials)
 		if len(pendingToolCalls) > 0 {
-			// Also check for tool calls accumulated from delta events that weren't emitted as complete
-			for _, pt := range partials {
-				alreadyIn := false
-				for _, tc := range pendingToolCalls {
-					if tc.ID == pt.ID {
-						alreadyIn = true
-						break
-					}
-				}
-				if !alreadyIn && pt.Name != "" {
-					args := make(map[string]any)
-					if pt.Arguments != "" {
-						// Arguments are JSON; accept simple string maps
-						if err := parseJSONArgs(pt.Arguments, &args); err != nil {
-							args["raw"] = pt.Arguments
-						}
-					}
-					pendingToolCalls = append(pendingToolCalls, ai.ToolCallData{
-						ID:        pt.ID,
-						Name:      pt.Name,
-						Arguments: args,
-					})
-				}
-			}
-
 			fmt.Printf("[hermes] Tool calls: %d\n", len(pendingToolCalls))
 
-			// Add tool call message to history
-			for _, tc := range pendingToolCalls {
-				messages = append(messages, ai.NewTextMessage(
-					ai.RoleAssistant,
-					fmt.Sprintf("[Using tool: %s]", tc.Name),
-				))
+			// Add text and tool calls as one assistant message.
+			// Providers reject a tool result that does not follow
+			// its call, and Anthropic/Google also reject two
+			// assistant messages in a row.
+			recordText := assistantText
+			if textIsToolCall {
+				recordText = ""
 			}
+			messages = append(messages, assistantTurnMessage(recordText, pendingToolCalls))
 
 			// Execute each tool call
 			for _, tc := range pendingToolCalls {
@@ -459,11 +443,111 @@ func (a *Agent) runConversation(ctx context.Context, userText string) (string, e
 		}
 
 		// No tool calls - this is the final response
+		if assistantText != "" {
+			messages = append(messages, ai.NewTextMessage(ai.RoleAssistant, assistantText))
+		}
 		finalResponse = assistantText
+		foundFinal = true
 		break
 	}
 
+	if !foundFinal {
+		return "", fmt.Errorf("max iterations reached without final response")
+	}
 	return finalResponse, nil
+}
+
+// partialTool accumulates one streamed tool call from delta events.
+// Arguments arrive as a decoded map on each delta, not as a JSON
+// string, so they are merged key by key.
+type partialTool struct {
+	ID        string
+	Name      string
+	Arguments map[string]any
+}
+
+// appendPartialToolCalls appends calls that only arrived as deltas
+// (no tool_call_complete) to pending, in stream index order. A call
+// already completed is skipped, matched by non-empty ID.
+func appendPartialToolCalls(pending []ai.ToolCallData, partials map[int]*partialTool) []ai.ToolCallData {
+	idxs := make([]int, 0, len(partials))
+	for idx := range partials {
+		idxs = append(idxs, idx)
+	}
+	sort.Ints(idxs)
+	for _, idx := range idxs {
+		pt := partials[idx]
+		if pt == nil || pt.Name == "" {
+			continue
+		}
+		if pt.ID != "" {
+			alreadyIn := false
+			for _, tc := range pending {
+				if tc.ID == pt.ID {
+					alreadyIn = true
+					break
+				}
+			}
+			if alreadyIn {
+				continue
+			}
+		}
+		args := make(map[string]any, len(pt.Arguments))
+		for k, v := range pt.Arguments {
+			args[k] = v
+		}
+		pending = append(pending, ai.ToolCallData{ID: pt.ID, Name: pt.Name, Arguments: args})
+	}
+	return pending
+}
+
+// appendCompletedToolCall appends a completed tool call, dropping a
+// second delivery of the same call. Calls are matched only by a
+// non-empty ID: a provider that omits IDs (the OpenAI-compatible
+// accumulator emits an empty ID when the provider never sent one)
+// must not lose every parallel call after the first to an
+// empty-equals-empty match.
+func appendCompletedToolCall(pending []ai.ToolCallData, tc ai.ToolCallData) []ai.ToolCallData {
+	if tc.ID != "" {
+		for _, existing := range pending {
+			if existing.ID == tc.ID {
+				return pending
+			}
+		}
+	}
+	return append(pending, tc)
+}
+
+// shouldEmitToolStart reports whether a ToolStart event should be
+// emitted for id, recording it as emitted. A streamed call first
+// announces itself on the delta path and again at execution; without
+// this guard the TUI prints two tool-start lines for one call. Calls
+// with an empty ID cannot be matched across those paths, so they
+// always emit (the delta path in pkg/aiclient only announces calls
+// that carry an ID, so an empty-ID execution event is not a repeat).
+func shouldEmitToolStart(emitted map[string]bool, id string) bool {
+	if id == "" {
+		return true
+	}
+	if emitted[id] {
+		return false
+	}
+	emitted[id] = true
+	return true
+}
+
+// assistantTurnMessage builds the single assistant message for a turn
+// that produced tool calls, keeping any real assistant text in the
+// same message so provider histories still alternate roles.
+func assistantTurnMessage(text string, toolCalls []ai.ToolCallData) ai.Message {
+	msg := ai.NewToolCallMessage(toolCalls)
+	if text != "" {
+		content := make([]ai.Content, 0, len(msg.Content)+1)
+		content = append(content, ai.Content{Type: ai.ContentTypeText, Text: text})
+		content = append(content, msg.Content...)
+		msg.Content = content
+	}
+	return msg
 }
 
 // buildInitialMessages creates the initial message list with system prompt and user message.
@@ -481,45 +565,78 @@ func (a *Agent) buildInitialMessages(userText string) []ai.Message {
 
 // buildToolDefinitions converts registered tools into AI-compatible definitions.
 func (a *Agent) buildToolDefinitions() []ai.ToolDefinition {
-	registered := toolregistry.Global().List()
+	return buildToolDefinitionsFromTools(toolregistry.Global().List())
+}
+
+// buildToolDefinitionsFromTools converts registry tools to provider
+// definitions. Registry entries store each parameter as a
+// map[string]string or map[string]any with type/description keys;
+// both forms must be read, or every parameter is sent to providers
+// as a required string with no description.
+func buildToolDefinitionsFromTools(registered []*toolregistry.Tool) []ai.ToolDefinition {
 	defs := make([]ai.ToolDefinition, 0, len(registered))
-
 	for _, t := range registered {
+		if t == nil {
+			continue
+		}
 		def := ai.ToolDefinition{
-			Name: t.Name,
+			Name:        t.Name,
 			Description: t.Description,
-			Parameters: make([]ai.ToolParameter, 0),
+			Parameters:  make([]ai.ToolParameter, 0, len(t.Parameters)),
 		}
-
-		// Convert from map[string]any parameters to []ToolParameter
-		for paramName, paramInfo := range t.Parameters {
-			param := ai.ToolParameter{
-				Name: paramName,
-				Type: "string",
-				Required: true,
-			}
-
-			if info, ok := paramInfo.(map[string]any); ok {
-				if t, ok := info["type"].(string); ok {
-					param.Type = t
-				}
-				if desc, ok := info["description"].(string); ok {
-					param.Description = desc
-				}
-				if req, ok := info["required"]; ok {
-					if b, ok := req.(bool); ok {
-						param.Required = b
-					}
-				}
-			}
-
-			def.Parameters = append(def.Parameters, param)
+		names := make([]string, 0, len(t.Parameters))
+		for paramName := range t.Parameters {
+			names = append(names, paramName)
 		}
-
+		sort.Strings(names)
+		for _, paramName := range names {
+			def.Parameters = append(def.Parameters, toolParameterFromInfo(paramName, t.Parameters[paramName]))
+		}
 		defs = append(defs, def)
 	}
-
 	return defs
+}
+
+// toolParameterFromInfo reads one registry parameter value. A
+// parameter is required only when the registration says so; the
+// handlers reject a missing argument the call truly needs.
+func toolParameterFromInfo(name string, raw any) ai.ToolParameter {
+	param := ai.ToolParameter{Name: name, Type: "string"}
+	readField := func(key string) (string, bool) {
+		switch info := raw.(type) {
+		case map[string]any:
+			if s, ok := info[key].(string); ok {
+				return s, true
+			}
+		case map[string]string:
+			if s, ok := info[key]; ok {
+				return s, true
+			}
+		}
+		return "", false
+	}
+	if typ, ok := readField("type"); ok && typ != "" {
+		param.Type = typ
+	}
+	if desc, ok := readField("description"); ok {
+		param.Description = desc
+	}
+	switch info := raw.(type) {
+	case map[string]any:
+		switch req := info["required"].(type) {
+		case bool:
+			param.Required = req
+		case string:
+			param.Required = strings.EqualFold(req, "true")
+		}
+	case map[string]string:
+		if req, ok := info["required"]; ok {
+			param.Required = strings.EqualFold(req, "true")
+		}
+	case string:
+		param.Description = info
+	}
+	return param
 }
 
 // maybeCompact checks if the message list exceeds the token budget and compacts if needed.
@@ -548,12 +665,21 @@ func compactMessages(messages []ai.Message) []ai.Message {
 		return messages
 	}
 
+	// Never start the kept window with a tool result: providers
+	// reject a tool result whose assistant tool call was summarized
+	// away. Walk back over every result of the same call so the
+	// call itself is kept with its results.
+	keepStart := len(messages) - keepRecent
+	for keepStart > 1 && messages[keepStart].Role == ai.RoleTool {
+		keepStart--
+	}
+
 	// Keep system prompt (index 0)
 	compacted := []ai.Message{messages[0]}
 
 	// Compress middle messages
 	compressed := make([]string, 0, len(messages)-keepRecent)
-	for i := 1; i < len(messages)-keepRecent; i++ {
+	for i := 1; i < keepStart; i++ {
 		msg := messages[i]
 		for _, c := range msg.Content {
 			if c.Text != "" {
@@ -568,23 +694,34 @@ func compactMessages(messages []ai.Message) []ai.Message {
 				default:
 					prefix = string(msg.Role) + ": "
 				}
-				// Truncate long content
-				content := c.Text
-				if len(content) > 200 {
-					content = content[:200] + "..."
-				}
+				// Truncate long content on a rune boundary
+				content := ai.TruncateText(c.Text, 200)
 				compressed = append(compressed, prefix+content)
 			}
 		}
 	}
 
+	recentStart := keepStart
 	if len(compressed) > 0 {
 		summary := "[Compressed history: " + strings.Join(compressed, "; ") + "]"
-		compacted = append(compacted, ai.NewTextMessage(ai.RoleUser, summary))
+		if keepStart < len(messages) && messages[keepStart].Role == ai.RoleUser {
+			// Merge the summary into the first kept user message:
+			// a separate summary would put two user messages in a
+			// row, which Anthropic and Google reject.
+			merged := messages[keepStart]
+			content := make([]ai.Content, 0, len(merged.Content)+1)
+			content = append(content, ai.Content{Type: ai.ContentTypeText, Text: summary})
+			content = append(content, merged.Content...)
+			merged.Content = content
+			compacted = append(compacted, merged)
+			recentStart = keepStart + 1
+		} else {
+			compacted = append(compacted, ai.NewTextMessage(ai.RoleUser, summary))
+		}
 	}
 
 	// Add recent messages
-	for i := len(messages) - keepRecent; i < len(messages); i++ {
+	for i := recentStart; i < len(messages); i++ {
 		compacted = append(compacted, messages[i])
 	}
 
@@ -594,6 +731,18 @@ func compactMessages(messages []ai.Message) []ai.Message {
 	return compacted
 }
 
+var textToolCallSeq int64
+
+// textToolCallID returns the explicit ID when the text carried one,
+// otherwise a synthesized unique ID. A tool call with an empty ID
+// breaks provider pairing: its result cannot follow its call.
+func textToolCallID(name, explicit string) string {
+	if explicit != "" {
+		return explicit
+	}
+	return fmt.Sprintf("textcall_%s_%d_%d", name, time.Now().UnixNano(), atomic.AddInt64(&textToolCallSeq, 1))
+}
+
 // detectTextToolCall checks if the assistant's text response contains a tool call.
 // This handles servers that return tool calls as text instead of structured tool_calls.
 func detectTextToolCall(text string) *ai.ToolCallData {
@@ -601,33 +750,41 @@ func detectTextToolCall(text string) *ai.ToolCallData {
 		return nil
 	}
 
-	// Pattern 1: JSON with "name" and "parameters" keys
+	// Pattern 1: JSON tool-call object. Require an actual arguments
+	// shape: a "parameters" or "arguments" object, a "function"
+	// string, or flat argument keys beside "name". A JSON final
+	// answer that merely carries a "name" field (for example
+	// {"name":"Detroit"}) is text, not a tool call; dispatching it
+	// executed an unknown tool and burned the turn's iterations.
 	text = strings.TrimSpace(text)
 	if strings.HasPrefix(text, "{") && strings.HasSuffix(text, "}") {
 		var parsed map[string]any
 		if err := json.Unmarshal([]byte(text), &parsed); err == nil {
 			name, hasName := parsed["name"].(string)
 			if hasName && name != "" {
-				params, hasParams := parsed["parameters"].(map[string]any)
-				if !hasParams {
-					// Try function or param
-					if p, ok := parsed["function"]; ok {
-						if pm, ok := p.(string); ok {
-							params = map[string]any{"raw": pm}
+				var params map[string]any
+				if p, ok := parsed["parameters"].(map[string]any); ok {
+					params = p
+				} else if a, ok := parsed["arguments"].(map[string]any); ok {
+					params = a
+				} else if pm, ok := parsed["function"].(string); ok {
+					params = map[string]any{"raw": pm}
+				} else {
+					// Flat form: {"name":"tool","city":"Detroit"}.
+					flat := make(map[string]any)
+					for k, v := range parsed {
+						if k != "name" && k != "id" && k != "parameters" && k != "arguments" {
+							flat[k] = v
 						}
 					}
-					// Use the rest of the JSON as arguments
-					if params == nil {
-						params = make(map[string]any)
-						for k, v := range parsed {
-							if k != "name" && k != "id" {
-								params[k] = v
-							}
-						}
+					if len(flat) > 0 {
+						params = flat
 					}
 				}
 				if params != nil {
+					explicitID, _ := parsed["id"].(string)
 					return &ai.ToolCallData{
+						ID:        textToolCallID(name, explicitID),
 						Name:      name,
 						Arguments: params,
 					}
@@ -650,6 +807,7 @@ func detectTextToolCall(text string) *ai.ToolCallData {
 				params[k] = v
 			}
 			return &ai.ToolCallData{
+				ID:        textToolCallID(name, ""),
 				Name:      name,
 				Arguments: params,
 			}
@@ -670,6 +828,7 @@ func detectTextToolCall(text string) *ai.ToolCallData {
 					params[k] = v
 				}
 				return &ai.ToolCallData{
+					ID:        textToolCallID(name, ""),
 					Name:      name,
 					Arguments: params,
 				}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"unicode"
 
 	"github.com/robertpelloni/hermes-agent/pkg/adapters"
 	"github.com/robertpelloni/hermes-agent/pkg/repomap"
@@ -45,9 +46,22 @@ func BuildPlan(req PlanRequest) (PlanResult, error) {
 		req.MaxRepoFiles = 8
 	}
 
+	// Normalize the task type the same way SelectProvider does, so
+	// PlanResult.TaskType reports the task type (not the route reason)
+	// and step derivation keys on a stable value.
+	taskType := strings.ToLower(strings.TrimSpace(req.TaskType))
+	if taskType == "" {
+		taskType = "coding"
+	}
+	switch taskType {
+	case "coding", "analysis", "chat":
+	default:
+		taskType = "coding"
+	}
+
 	// Route to appropriate provider
 	route, err := adapters.SelectProvider(adapters.ProviderRouteRequest{
-		TaskType:       req.TaskType,
+		TaskType:       taskType,
 		CostPreference: req.Cost,
 		RequireLocal:   req.RequireLocal,
 	})
@@ -56,11 +70,11 @@ func BuildPlan(req PlanRequest) (PlanResult, error) {
 	}
 
 	// Derive steps based on task type
-	steps := deriveSteps(route.Reason, req.Prompt)
+	steps := deriveSteps(taskType, req.Prompt)
 
 	result := PlanResult{
 		Prompt:            req.Prompt,
-		TaskType:          route.Reason,
+		TaskType:          taskType,
 		ProviderRoute:     route,
 		Steps:             steps,
 		SystemContextHint: fmt.Sprintf("Route: %s/%s", route.Provider, route.Model),
@@ -85,10 +99,24 @@ func BuildPlan(req PlanRequest) (PlanResult, error) {
 
 func shouldIncludeRepoMap(prompt string) bool {
 	lower := strings.ToLower(prompt)
-	needsRepo := []string{"repo", "repository", "codebase", "file", "files", "refactor", "architecture", "search"}
-	for _, needle := range needsRepo {
-		if strings.Contains(lower, needle) {
-			return true
+	needsRepo := []string{"repo", "repository", "repositories", "codebase", "file", "files", "refactor", "architecture", "search"}
+	words := strings.FieldsFunc(lower, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	for _, word := range words {
+		for _, needle := range needsRepo {
+			if word == needle {
+				return true
+			}
+			// Allow common inflections (searching, searched,
+			// refactoring, files) but not words that merely
+			// contain a needle (report, profile, research).
+			if strings.HasPrefix(word, needle) {
+				switch strings.TrimPrefix(word, needle) {
+				case "s", "es", "ing", "ed", "d":
+					return true
+				}
+			}
 		}
 	}
 	return false
@@ -98,20 +126,20 @@ func deriveSteps(taskType, prompt string) []string {
 	steps := []string{"Interpret the request and confirm the primary objective."}
 
 	switch taskType {
-	case "coding", "fast and cost-effective for code", "strong coding capabilities":
+	case "coding":
 		steps = append(steps,
 			"Inspect relevant files and gather repository context.",
 			"Prepare an execution route using the provider adapter.",
 			"Apply or propose the required code changes with exact-name tools.",
 			"Verify the outcome and summarize next actions.",
 		)
-	case "analysis", "strong reasoning", "fast analysis via gemini":
+	case "analysis":
 		steps = append(steps,
 			"Collect repository context and relevant files.",
 			"Route the analysis through the selected provider profile.",
 			"Synthesize findings and identify concrete next actions.",
 		)
-	case "chat", "fast and cheap for conversation", "cheap routing":
+	case "chat":
 		steps = append(steps,
 			"Gather enough context to answer accurately.",
 			"Select an execution route appropriate for the task.",

@@ -19,12 +19,25 @@ var (
 // GenerateASTMap parses files to create an AST-based context map without requiring CGO.
 // Go source files use standard library go/parser + go/ast; non-Go source files use structural declaration extraction.
 func GenerateASTMap(baseDir string, files []string) (string, error) {
+	if baseDir == "" {
+		baseDir = "."
+	}
 	fset := token.NewFileSet()
 	var builder strings.Builder
 	builder.WriteString("AST-Based Repository Map:\n")
 
 	for _, relPath := range files {
 		fullPath := filepath.Join(baseDir, relPath)
+		// Join cleans ".." segments, so a caller-supplied path such
+		// as "../outside.go" would otherwise read (and summarize)
+		// files outside baseDir. Skip anything that escapes it, in
+		// the same skip-unreadable style as the checks below.
+		if rel, err := filepath.Rel(baseDir, fullPath); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		if info, err := os.Stat(fullPath); err != nil || info.Size() > MaxFileBytes {
+			continue // Skip unreadable or oversized
+		}
 		content, err := os.ReadFile(fullPath)
 		if err != nil {
 			continue // Skip unreadable

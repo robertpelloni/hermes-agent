@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,7 +36,22 @@ type Job struct {
 	Interval time.Duration // computed interval for duration/interval schedules
 	OneShot  time.Time     // zero if not one-shot
 	Paused   bool
+
+	// running is set when the job has been dispatched and cleared
+	// when its handler finishes, so a slow handler is not dispatched
+	// again on every tick while its NextRun is still in the past.
+	running bool
 }
+
+// maxRunHistory caps the in-memory run history so a long-lived
+// scheduler does not grow it without bound.
+const maxRunHistory = 1000
+
+// defaultTick is the tick interval New uses and the fallback for a
+// non-positive interval: time.NewTicker panics on zero or negative
+// durations, and it does so inside the run-loop goroutine, so one
+// bad constructor argument crashed the whole process.
+const defaultTick = 5 * time.Second
 
 // RunRecord tracks a single job execution.
 type RunRecord struct {
@@ -51,25 +67,57 @@ func New() *Scheduler {
 	return &Scheduler{
 		jobs:   make(map[string]*Job),
 		stopCh: make(chan struct{}),
-		tick:   5 * time.Second,
+		tick:   defaultTick,
 	}
 }
 
 // NewWithTick creates a new scheduler with a custom tick interval.
+// A non-positive interval falls back to the default: it would
+// otherwise panic in time.NewTicker when Start launches the loop.
 func NewWithTick(tick time.Duration) *Scheduler {
 	s := New()
-	s.tick = tick
+	if tick > 0 {
+		s.tick = tick
+	}
 	return s
 }
 
+// cloneJob returns a copy of a job. The Handler func value is
+// shared; func values are immutable. Job carries no slices or maps,
+// so a shallow copy fully isolates the stored state.
+func cloneJob(j *Job) *Job {
+	if j == nil {
+		return nil
+	}
+	out := *j
+	return &out
+}
+
 // AddJob registers a new scheduled job. The Schedule string is parsed to
-// determine the next run time.
+// determine the next run time. The job is copied on the way in, so
+// later mutation of the caller's value (or of a handle fetched from
+// ListJobs and re-registered under the same name) cannot rewrite the
+// stored job without the scheduler lock. The stored name is the
+// trimmed caller name, an empty or blank name is rejected (the skill
+// and tool registries reject empty names the same way), and a job
+// added with Paused set stays paused instead of silently starting
+// to run.
 func (s *Scheduler) AddJob(j *Job) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if _, exists := s.jobs[j.Name]; exists {
-		return fmt.Errorf("job %q already exists", j.Name)
+	if j == nil {
+		return fmt.Errorf("job cannot be nil")
+	}
+	name := strings.TrimSpace(j.Name)
+	if name == "" {
+		return fmt.Errorf("job must have a name")
+	}
+	if j.Handler == nil {
+		return fmt.Errorf("job %q must have a handler", name)
+	}
+	if _, exists := s.jobs[name]; exists {
+		return fmt.Errorf("job %q already exists", name)
 	}
 
 	// Parse the schedule
@@ -77,12 +125,14 @@ func (s *Scheduler) AddJob(j *Job) error {
 	if err != nil {
 		return fmt.Errorf("invalid schedule %q: %w", j.Schedule, err)
 	}
-	j.NextRun = next
-	j.Interval = interval
-	j.OneShot = oneShot
-	j.Paused = false
+	stored := cloneJob(j)
+	stored.Name = name
+	stored.NextRun = next
+	stored.Interval = interval
+	stored.OneShot = oneShot
+	stored.running = false
 
-	s.jobs[j.Name] = j
+	s.jobs[stored.Name] = stored
 	return nil
 }
 
@@ -90,6 +140,7 @@ func (s *Scheduler) AddJob(j *Job) error {
 func (s *Scheduler) RemoveJob(name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	name = strings.TrimSpace(name)
 	if _, exists := s.jobs[name]; !exists {
 		return fmt.Errorf("job %q not found", name)
 	}
@@ -101,6 +152,7 @@ func (s *Scheduler) RemoveJob(name string) error {
 func (s *Scheduler) PauseJob(name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	name = strings.TrimSpace(name)
 	j, exists := s.jobs[name]
 	if !exists {
 		return fmt.Errorf("job %q not found", name)
@@ -113,6 +165,7 @@ func (s *Scheduler) PauseJob(name string) error {
 func (s *Scheduler) ResumeJob(name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	name = strings.TrimSpace(name)
 	j, exists := s.jobs[name]
 	if !exists {
 		return fmt.Errorf("job %q not found", name)
@@ -126,14 +179,17 @@ func (s *Scheduler) ResumeJob(name string) error {
 	return nil
 }
 
-// ListJobs returns all registered jobs.
+// ListJobs returns all registered jobs as copies, sorted by name,
+// so the caller cannot mutate stored state (pause flag, next run,
+// or handler) without the scheduler lock.
 func (s *Scheduler) ListJobs() []*Job {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	jobs := make([]*Job, 0, len(s.jobs))
 	for _, j := range s.jobs {
-		jobs = append(jobs, j)
+		jobs = append(jobs, cloneJob(j))
 	}
+	sort.Slice(jobs, func(a, b int) bool { return jobs[a].Name < jobs[b].Name })
 	return jobs
 }
 
@@ -155,9 +211,10 @@ func (s *Scheduler) Start(ctx context.Context) {
 	}
 	s.running = true
 	s.stopCh = make(chan struct{})
+	stopCh := s.stopCh
 	s.mu.Unlock()
 
-	go s.runLoop(ctx)
+	go s.runLoop(ctx, stopCh)
 }
 
 // Stop halts the scheduler tick loop.
@@ -172,15 +229,32 @@ func (s *Scheduler) Stop() {
 }
 
 // runLoop is the main tick loop, running in a goroutine.
-func (s *Scheduler) runLoop(ctx context.Context) {
-	ticker := time.NewTicker(s.tick)
+func (s *Scheduler) runLoop(ctx context.Context, stopCh chan struct{}) {
+	tick := s.tick
+	if tick <= 0 {
+		tick = defaultTick
+	}
+	ticker := time.NewTicker(tick)
 	defer ticker.Stop()
+	defer func() {
+		// Clear the running flag when this loop exits (for example
+		// on context cancellation), or a later Start would see the
+		// scheduler as still running and refuse to restart it. Only
+		// clear it if this loop is still the current one: a loop
+		// that was stopped and replaced by a new Start must not
+		// clear the new loop's flag.
+		s.mu.Lock()
+		if s.stopCh == stopCh {
+			s.running = false
+		}
+		s.mu.Unlock()
+	}()
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-s.stopCh:
+		case <-stopCh:
 			return
 		case <-ticker.C:
 			s.tickJobs()
@@ -195,10 +269,13 @@ func (s *Scheduler) tickJobs() {
 	now := time.Now().UTC()
 
 	for _, j := range s.jobs {
-		if j.Paused {
+		if j.Paused || j.running {
 			continue
 		}
 		if now.After(j.NextRun) || now.Equal(j.NextRun) {
+			// Claim the job before unlocking so the next tick
+			// cannot dispatch it again while it is running.
+			j.running = true
 			due = append(due, j)
 		}
 	}
@@ -234,6 +311,7 @@ func (s *Scheduler) executeJob(j *Job) {
 
 		s.mu.Lock()
 		j.LastRun = start
+		j.running = false
 		s.history = append(s.history, RunRecord{
 			JobName:   j.Name,
 			StartedAt: start,
@@ -241,12 +319,17 @@ func (s *Scheduler) executeJob(j *Job) {
 			Success:   success,
 			Error:     errStr,
 		})
+		if len(s.history) > maxRunHistory {
+			s.history = append([]RunRecord{}, s.history[len(s.history)-maxRunHistory:]...)
+		}
 
 		// Compute next run time
 		if j.OneShot != (time.Time{}) {
 			// One-shot job: remove after execution
 			log.Printf("[hermes:scheduler] One-shot job %q completed, removing", j.Name)
-			delete(s.jobs, j.Name)
+			if s.jobs[j.Name] == j {
+				delete(s.jobs, j.Name)
+			}
 		} else if j.Interval > 0 {
 			j.NextRun = start.Add(j.Interval)
 		}
@@ -344,8 +427,11 @@ func parseDuration(s string) (time.Duration, error) {
 	if strings.HasSuffix(s, "d") {
 		numStr := strings.TrimSuffix(s, "d")
 		n, err := strconv.ParseInt(numStr, 10, 64)
-		if err != nil {
+		if err != nil || n <= 0 {
 			return 0, fmt.Errorf("invalid day duration: %q", s)
+		}
+		if n > math.MaxInt64/int64(24*time.Hour) {
+			return 0, fmt.Errorf("day duration too large: %q", s)
 		}
 		return time.Duration(n) * 24 * time.Hour, nil
 	}
@@ -354,8 +440,11 @@ func parseDuration(s string) (time.Duration, error) {
 	if strings.HasSuffix(s, "w") {
 		numStr := strings.TrimSuffix(s, "w")
 		n, err := strconv.ParseInt(numStr, 10, 64)
-		if err != nil {
+		if err != nil || n <= 0 {
 			return 0, fmt.Errorf("invalid week duration: %q", s)
+		}
+		if n > math.MaxInt64/int64(7*24*time.Hour) {
+			return 0, fmt.Errorf("week duration too large: %q", s)
 		}
 		return time.Duration(n) * 7 * 24 * time.Hour, nil
 	}
@@ -398,6 +487,12 @@ func parseTime(s string) (hour, min int, err error) {
 	m, err := strconv.Atoi(parts[1])
 	if err != nil {
 		return 0, 0, fmt.Errorf("invalid minute: %q", parts[1])
+	}
+	if h < 0 || h > 23 {
+		return 0, 0, fmt.Errorf("hour out of range (0-23): %d", h)
+	}
+	if m < 0 || m > 59 {
+		return 0, 0, fmt.Errorf("minute out of range (0-59): %d", m)
 	}
 	return h, m, nil
 }

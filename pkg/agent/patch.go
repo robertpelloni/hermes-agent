@@ -8,6 +8,10 @@ import (
 // ApplyDiffBlock applies a SEARCH/REPLACE diff block to a file's content
 // It handles slightly inexact search boundaries by normalizing whitespace and indentation.
 func ApplyDiffBlock(content string, searchBlock string, replaceBlock string) (string, error) {
+	if strings.TrimSpace(searchBlock) == "" {
+		return "", fmt.Errorf("search block must not be empty")
+	}
+
 	// 1. Exact match attempt
 	if strings.Contains(content, searchBlock) {
 		return strings.Replace(content, searchBlock, replaceBlock, 1), nil

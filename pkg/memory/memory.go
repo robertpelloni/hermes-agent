@@ -1,9 +1,18 @@
 package memory
 
 import (
+	"errors"
 	"fmt"
+	"sort"
+	"strings"
 	"sync"
 )
+
+// ErrNoPersistenceBackend reports a SaveMessage/LoadMessages call on a
+// Store whose SQLite backend failed to initialize. Returning nil in
+// that case made a dropped write look persisted, and an unavailable
+// backend indistinguishable from an empty session.
+var ErrNoPersistenceBackend = errors.New("memory: SQLite persistence backend unavailable")
 
 // Store implements the Hermes memory store.
 // It combines an in-memory map for fast ephemeral storage
@@ -40,33 +49,53 @@ func (s *Store) Recall(key string) (string, bool) {
 	return v, ok
 }
 
-// Search performs full-text search over memories.
+// Search performs full-text search over memories. It matches the
+// query as a case-insensitive substring of the key or the value, so
+// searching for "milk" finds a memory stored as "buy milk". The
+// previous form compared for exact equality only, so a substring
+// query found nothing. An empty query matches nothing. Results are
+// returned in key order so the output is deterministic instead of
+// Go map iteration order.
 func (s *Store) Search(query string) []string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	if strings.TrimSpace(query) == "" {
+		return nil
+	}
+	needle := strings.ToLower(strings.TrimSpace(query))
+	keys := make([]string, 0, len(s.items))
+	for k := range s.items {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
 	var results []string
-	for k, v := range s.items {
-		if k == query || v == query {
+	for _, k := range keys {
+		v := s.items[k]
+		if strings.Contains(strings.ToLower(k), needle) || strings.Contains(strings.ToLower(v), needle) {
 			results = append(results, v)
 		}
 	}
 	return results
 }
 
-// SaveMessage persists a message to SQLite (if available).
+// SaveMessage persists a message to SQLite. It returns
+// ErrNoPersistenceBackend when the backend is unavailable, so a
+// dropped write is never reported as persisted.
 func (s *Store) SaveMessage(sessionID, role, content string) error {
 	if s.sqliteDB != nil {
 		return s.sqliteDB.saveMessage(sessionID, role, content)
 	}
-	return nil
+	return ErrNoPersistenceBackend
 }
 
-// LoadMessages retrieves messages from SQLite (if available).
+// LoadMessages retrieves messages from SQLite. It returns
+// ErrNoPersistenceBackend when the backend is unavailable, so an
+// unavailable backend is distinguishable from an empty session.
 func (s *Store) LoadMessages(sessionID string) ([]MessageRecord, error) {
 	if s.sqliteDB != nil {
 		return s.sqliteDB.loadMessages(sessionID)
 	}
-	return nil, nil
+	return nil, ErrNoPersistenceBackend
 }
 
 // Close closes the SQLite backend.

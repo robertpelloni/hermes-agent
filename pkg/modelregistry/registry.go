@@ -52,19 +52,49 @@ func NewModelRegistry() *ModelRegistry {
 	return r
 }
 
-// RegisterProvider adds a provider to the registry.
-func (r *ModelRegistry) RegisterProvider(info ProviderInfo) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.providers[info.Name] = info
+// normalizeProviderName canonicalizes a provider name for storage
+// and lookup. Without it, "OpenAI" or " anthropic " missed every
+// exact-match key below, so HasAPIKey/GetAPIKey reported a configured
+// provider as unknown -- the same input class normalized in
+// pkg/aiclient, pkg/adapters, and pkg/orchestration.
+func normalizeProviderName(name string) string {
+	return strings.ToLower(strings.TrimSpace(name))
 }
 
-// GetProviderInfo returns information about a provider.
+// cloneProviderInfo returns a copy whose EnvVars slice is not shared
+// with the original, so neither the caller nor a returned handle can
+// rewrite the stored provider's env-var names without the lock.
+func cloneProviderInfo(info ProviderInfo) ProviderInfo {
+	out := info
+	if info.EnvVars != nil {
+		out.EnvVars = append([]string(nil), info.EnvVars...)
+	}
+	return out
+}
+
+// RegisterProvider adds a provider to the registry. The provider is
+// copied on the way in, so later mutation of the caller's EnvVars
+// slice cannot rewrite the stored provider.
+func (r *ModelRegistry) RegisterProvider(info ProviderInfo) {
+	info.Name = normalizeProviderName(info.Name)
+	if info.Name == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.providers[info.Name] = cloneProviderInfo(info)
+}
+
+// GetProviderInfo returns information about a provider. It returns a
+// copy, so the caller cannot mutate the stored provider.
 func (r *ModelRegistry) GetProviderInfo(name string) (ProviderInfo, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	info, ok := r.providers[name]
-	return info, ok
+	info, ok := r.providers[normalizeProviderName(name)]
+	if !ok {
+		return ProviderInfo{}, false
+	}
+	return cloneProviderInfo(info), true
 }
 
 // HasAPIKey checks if an API key is available for a provider.
@@ -111,7 +141,7 @@ func (r *ModelRegistry) GetAllProviders() []ProviderInfo {
 	defer r.mu.RUnlock()
 	result := make([]ProviderInfo, 0, len(r.providers))
 	for _, info := range r.providers {
-		result = append(result, info)
+		result = append(result, cloneProviderInfo(info))
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Name < result[j].Name })
 	return result
@@ -150,9 +180,17 @@ func (r *ModelRegistry) GetAvailableModels() []ai.ModelInfo {
 	return available
 }
 
-// SearchModels searches for models matching a pattern.
+// SearchModels searches for models matching a pattern. The pattern
+// is trimmed, and an empty or blank pattern matches nothing:
+// strings.Contains with an empty needle is always true, so a no-op
+// search returned every model instead of none -- the same
+// empty-needle class fixed for pkg/memory Store.Search and
+// pkg/sessionruntime Runtime.Search.
 func (r *ModelRegistry) SearchModels(pattern string) []ai.ModelInfo {
-	pattern = strings.ToLower(pattern)
+	pattern = strings.ToLower(strings.TrimSpace(pattern))
+	if pattern == "" {
+		return nil
+	}
 	all := r.GetAllModels()
 	var result []ai.ModelInfo
 	for _, model := range all {
@@ -180,7 +218,7 @@ func (r *ModelRegistry) FindModelByID(id string) (ai.ModelInfo, bool) {
 func (r *ModelRegistry) ResolveProvider(modelID string) (string, error) {
 	// Check if model ID contains a provider prefix (e.g. "openai/gpt-4o")
 	if idx := strings.Index(modelID, "/"); idx > 0 {
-		providerName := modelID[:idx]
+		providerName := normalizeProviderName(modelID[:idx])
 		if _, ok := r.GetProviderInfo(providerName); ok {
 			return providerName, nil
 		}
@@ -229,6 +267,7 @@ func (r *ModelRegistry) FormatProviderStatus() string {
 
 // GetModelsForProvider returns all models for a specific provider.
 func (r *ModelRegistry) GetModelsForProvider(provider string) []ai.ModelInfo {
+	provider = normalizeProviderName(provider)
 	all := r.GetAllModels()
 	var result []ai.ModelInfo
 	for _, model := range all {

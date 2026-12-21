@@ -8,6 +8,10 @@ import (
     "github.com/robertpelloni/hermes-agent/pkg/toolregistry"
 )
 
+// maxGraphJSONBytes caps the marshaled graph_query response, mirroring
+// the 2 MiB caps used by the file and web tools.
+const maxGraphJSONBytes = 2 << 20 // 2 MiB
+
 // graphStore is a singleton used by the tool handler.
 var graphStore = memory.NewGraphStore()
 
@@ -44,6 +48,9 @@ func graphQueryHandler(args map[string]any, ctx map[string]any) (any, error) {
     b, err := json.Marshal(nodes)
     if err != nil {
         return nil, err
+    }
+    if len(b) > maxGraphJSONBytes {
+        return nil, fmt.Errorf("graph result exceeds %d bytes", maxGraphJSONBytes)
     }
     return string(b), nil
 }

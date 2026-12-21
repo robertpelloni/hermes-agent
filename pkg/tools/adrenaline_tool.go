@@ -3,6 +3,7 @@ package tools
 import (
     "context"
     "fmt"
+    "strings"
     "time"
 
     "github.com/robertpelloni/hermes-agent/pkg/subcmd"
@@ -32,10 +33,18 @@ func adrenalineChatHandler(args map[string]any, ctx map[string]any) (any, error)
     if !ok {
         return nil, fmt.Errorf("'prompt' must be a string")
     }
+    prompt = strings.TrimSpace(prompt)
+    if prompt == "" {
+        return nil, fmt.Errorf("'prompt' must be a non-empty string")
+    }
     // Build CLI arguments
     cliArgs := []string{"chat", prompt}
     if modelRaw, ok := args["model"]; ok {
-        if model, ok := modelRaw.(string); ok && model != "" {
+        model, ok := modelRaw.(string)
+        if !ok {
+            return nil, fmt.Errorf("'model' must be a string")
+        }
+        if model = strings.TrimSpace(model); model != "" {
             cliArgs = append(cliArgs, "--model", model)
         }
     }

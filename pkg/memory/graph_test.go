@@ -2,6 +2,7 @@ package memory
 
 import (
     "encoding/json"
+    "fmt"
     "os"
     "path/filepath"
     "testing"
@@ -11,7 +12,9 @@ func TestGraphStoreBasicOperations(t *testing.T) {
     // Use a temporary HOME directory to isolate SQLite DB.
     tmpHome := t.TempDir()
     // Set HOME env var for initSQLite to use our temp directory.
+    // USERPROFILE is what os.UserHomeDir reads on Windows.
     t.Setenv("HOME", tmpHome)
+    t.Setenv("USERPROFILE", tmpHome)
 
     // Ensure the .hermes directory path is created.
     hermesDir := filepath.Join(tmpHome, ".hermes")
@@ -25,6 +28,7 @@ func TestGraphStoreBasicOperations(t *testing.T) {
         t.Fatalf("NewGraphStore returned nil")
     }
 
+    defer gs.Close()
     // Add two nodes.
     payloadA := map[string]any{"type": "module", "name": "A"}
     if err := gs.AddNode("A", payloadA); err != nil {
@@ -104,5 +108,128 @@ func TestGraphStoreBasicOperations(t *testing.T) {
     }
     if payloadCheck["name"] != "A" {
         t.Fatalf("payload round‑trip mismatch: %+v", payloadCheck)
+    }
+}
+
+func TestGraphQueryCapsAllNodes(t *testing.T) {
+    tmpHome := t.TempDir()
+    t.Setenv("HOME", tmpHome)
+    t.Setenv("USERPROFILE", tmpHome)
+    _ = os.MkdirAll(filepath.Join(tmpHome, ".hermes"), 0o755)
+    gs := NewGraphStore()
+    if gs == nil {
+        t.Fatalf("NewGraphStore returned nil")
+    }
+    defer gs.Close()
+    total := MaxGraphQueryNodes + 5
+    for i := 0; i < total; i++ {
+        id := fmt.Sprintf("n%04d", i)
+        if err := gs.AddNode(id, map[string]any{"i": i}); err != nil {
+            t.Fatalf("AddNode %s: %v", id, err)
+        }
+    }
+    nodes, err := gs.Query("MATCH (n) RETURN n")
+    if err != nil {
+        t.Fatalf("Query error: %v", err)
+    }
+    if len(nodes) != MaxGraphQueryNodes {
+        t.Fatalf("Query returned %d nodes, want cap %d", len(nodes), MaxGraphQueryNodes)
+    }
+}
+
+func TestGraphQueryCorruptPayloadReturnsError(t *testing.T) {
+    tmpHome := t.TempDir()
+    t.Setenv("HOME", tmpHome)
+    t.Setenv("USERPROFILE", tmpHome)
+    _ = os.MkdirAll(filepath.Join(tmpHome, ".hermes"), 0o755)
+    gs := NewGraphStore()
+    if gs == nil {
+        t.Fatalf("NewGraphStore returned nil")
+    }
+    defer gs.Close()
+    if _, err := gs.db.Exec(`INSERT INTO nodes (id, payload) VALUES (?,?)`, "bad", "not-json"); err != nil {
+        t.Fatalf("insert corrupt node: %v", err)
+    }
+    if _, err := gs.Query("MATCH (n) RETURN n"); err == nil {
+        t.Fatalf("Query with corrupt payload returned nil error")
+    }
+    if _, err := gs.FindRelated("bad", 0); err == nil {
+        t.Fatalf("FindRelated with corrupt payload returned nil error")
+    }
+}
+
+func TestFindRelatedClampsDepth(t *testing.T) {
+    tmpHome := t.TempDir()
+    t.Setenv("HOME", tmpHome)
+    t.Setenv("USERPROFILE", tmpHome)
+    _ = os.MkdirAll(filepath.Join(tmpHome, ".hermes"), 0o755)
+    gs := NewGraphStore()
+    if gs == nil {
+        t.Fatalf("NewGraphStore returned nil")
+    }
+    defer gs.Close()
+    // Chain c0 -> c1 -> ... -> c15 (16 nodes).
+    for i := 0; i < 16; i++ {
+        id := fmt.Sprintf("c%d", i)
+        if err := gs.AddNode(id, map[string]any{"i": i}); err != nil {
+            t.Fatalf("AddNode %s: %v", id, err)
+        }
+        if i > 0 {
+            prev := fmt.Sprintf("c%d", i-1)
+            if err := gs.AddEdge(prev, id, "next"); err != nil {
+                t.Fatalf("AddEdge %s->%s: %v", prev, id, err)
+            }
+        }
+    }
+    nodes, err := gs.FindRelated("c0", 100)
+    if err != nil {
+        t.Fatalf("FindRelated error: %v", err)
+    }
+    // Depth clamped to MaxGraphDepth (10): c0..c10 inclusive = 11 nodes.
+    if len(nodes) != MaxGraphDepth+1 {
+        t.Fatalf("FindRelated depth 100 returned %d nodes, want %d (clamped)", len(nodes), MaxGraphDepth+1)
+    }
+}
+
+func TestGraphStoreTrimsNodeAndEdgeNames(t *testing.T) {
+    tmpHome := t.TempDir()
+    t.Setenv("HOME", tmpHome)
+    t.Setenv("USERPROFILE", tmpHome)
+    _ = os.MkdirAll(filepath.Join(tmpHome, ".hermes"), 0o755)
+    gs := NewGraphStore()
+    if gs == nil {
+        t.Fatalf("NewGraphStore returned nil")
+    }
+    defer gs.Close()
+    if err := gs.AddNode("  A  ", map[string]any{"name": "A"}); err != nil {
+        t.Fatalf("AddNode padded A: %v", err)
+    }
+    if err := gs.AddNode(" B ", map[string]any{"name": "B"}); err != nil {
+        t.Fatalf("AddNode padded B: %v", err)
+    }
+    if err := gs.AddEdge("  A  ", " B ", "  depends  "); err != nil {
+        t.Fatalf("AddEdge padded: %v", err)
+    }
+    // Plain lookups must find nodes and edges stored with padded names.
+    nodes, err := gs.FindRelated(" A ", 1)
+    if err != nil {
+        t.Fatalf("FindRelated padded: %v", err)
+    }
+    if len(nodes) != 2 || nodes[0].ID != "A" || nodes[1].ID != "B" {
+        t.Fatalf("FindRelated padded = %+v, want [A B]", nodes)
+    }
+    related, err := gs.Query("MATCH (n)-[: depends ]->(m) WHERE n.id = \" A \" RETURN m")
+    if err != nil {
+        t.Fatalf("Query padded: %v", err)
+    }
+    if len(related) != 1 || related[0].ID != "B" {
+        t.Fatalf("Query padded = %+v, want [B]", related)
+    }
+    // Blank names are still rejected after trimming.
+    if err := gs.AddNode("   ", map[string]any{}); err == nil {
+        t.Fatal("AddNode blank should fail")
+    }
+    if err := gs.AddEdge("A", "   ", "depends"); err == nil {
+        t.Fatal("AddEdge blank dst should fail")
     }
 }

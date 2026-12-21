@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -57,15 +59,140 @@ func findProjectRoot() string {
 	}
 }
 
-func openBrowser(url string) {
-	var cmd *exec.Cmd
-	switch {
-	case strings.Contains(strings.ToLower(os.Getenv("OS")), "windows"):
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
-	default:
-		cmd = exec.Command("xdg-open", url)
+// dashboardProbeClient bounds every dashboard readiness probe, so a
+// listener that accepts a connection but never responds cannot hang
+// the launcher forever (the previous http.Get had no timeout).
+var dashboardProbeClient = &http.Client{Timeout: 2 * time.Second}
+
+func dashboardBaseURL(port string) string {
+	return fmt.Sprintf("http://127.0.0.1:%s", port)
+}
+
+// dashboardReadyAt reports whether the dashboard at baseURL answers
+// with HTTP 200. Any error or non-200 status means not ready.
+func dashboardReadyAt(baseURL string) bool {
+	resp, err := dashboardProbeClient.Get(baseURL)
+	if err != nil {
+		return false
 	}
-	_ = cmd.Start()
+	defer resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
+// maxAgentLineBytes caps one interactive agent input line. The
+// default Scanner limit (64 KiB) silently ended the REPL on a long
+// pasted prompt, because Scan returned false and Err was never read.
+const maxAgentLineBytes = 1024 * 1024
+
+func newStdinScanner(r io.Reader) *bufio.Scanner {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxAgentLineBytes)
+	return scanner
+}
+
+// waitForDashboard probes baseURL up to attempts times and reports
+// whether it ever became ready, so the caller can fail instead of
+// claiming readiness for a server that never came up.
+func waitForDashboard(baseURL string, attempts int, interval time.Duration) bool {
+	for i := 0; i < attempts; i++ {
+		if dashboardReadyAt(baseURL) {
+			return true
+		}
+		if i+1 < attempts {
+			fmt.Print(".")
+			time.Sleep(interval)
+		}
+	}
+	return false
+}
+
+// browserCommandFor returns the OS opener command for url. The
+// previous form keyed off the OS environment variable and fell back
+// to xdg-open everywhere else, so on macOS (no xdg-open, and OS is
+// usually unset) the browser never opened and the discarded Start
+// error hid the failure; the same fallback could fire on Windows
+// when OS was unset. runtime.GOOS is the reliable source.
+func browserCommandFor(goos, url string) *exec.Cmd {
+	switch goos {
+	case "windows":
+		return exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	case "darwin":
+		return exec.Command("open", url)
+	default:
+		return exec.Command("xdg-open", url)
+	}
+}
+
+// modeNeedsProjectRoot reports whether a launcher mode uses the
+// Python project checkout. Agent and gateway modes are pure Go: they
+// never read root, so requiring it made the launcher exit with
+// "could not find project root" when run outside a checkout (for
+// example a copied desktop binary) even though the requested mode
+// could have run.
+func modeNeedsProjectRoot(mode string) bool {
+	switch mode {
+	case "dashboard", "cli", "foundation":
+		return true
+	}
+	return false
+}
+
+// modeNeedsPython reports whether a launcher mode launches a Python
+// entry point. Only the dashboard and CLI modes do; the pure-Go agent,
+// gateway, and foundation modes must not fail on a machine (or
+// directory) with no Python interpreter or venv.
+func modeNeedsPython(mode string) bool {
+	switch mode {
+	case "dashboard", "cli":
+		return true
+	}
+	return false
+}
+
+// parseMode resolves the launcher mode from the first command-line
+// argument (args excludes the program name). No argument means the
+// default agent mode. An unrecognized argument is an error: the
+// previous form silently fell back to agent mode, so a typo such as
+// --dashbord started the interactive agent instead of the dashboard
+// the user asked for, with no hint that the flag was ignored.
+func parseMode(args []string) (mode string, help bool, err error) {
+	if len(args) == 0 {
+		return "agent", false, nil
+	}
+	switch args[0] {
+	case "--dashboard", "--tui":
+		return "dashboard", false, nil
+	case "--gateway":
+		return "gateway", false, nil
+	case "--cli":
+		return "cli", false, nil
+	case "--foundation":
+		return "foundation", false, nil
+	case "--help", "-h":
+		return "", true, nil
+	default:
+		return "", false, fmt.Errorf("unknown mode %q", args[0])
+	}
+}
+
+// printUsage writes the launcher usage text to w.
+func printUsage(w io.Writer) {
+	fmt.Fprintln(w, "Usage: hermes-desktop [mode]")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Modes (default: agent):")
+	fmt.Fprintln(w, "  (no flags)     Agent mode – run the Go agent interactively")
+	fmt.Fprintln(w, "  --dashboard    Start the Python web dashboard with embedded TUI")
+	fmt.Fprintln(w, "  --tui          Start the Python TUI (same as --dashboard)")
+	fmt.Fprintln(w, "  --gateway      Gateway-only mode (no dashboard)")
+	fmt.Fprintln(w, "  --cli          Launch the Python CLI")
+	fmt.Fprintln(w, "  --foundation   Show integrated feature inventory")
+	fmt.Fprintln(w, "  --help         Show this help")
+}
+
+func openBrowser(url string) {
+	if err := browserCommandFor(runtime.GOOS, url).Start(); err != nil {
+		log.Printf("could not open browser at %s: %v (open it manually)", url, err)
+	}
 }
 
 func main() {
@@ -75,49 +202,43 @@ func main() {
 	// ----- mode handling ---------------------------------------------------
 	// default mode launches the full dashboard (web UI with embedded TUI).
 	// optional flags allow launching only specific harnesses.
-	mode := "agent"
-	if len(os.Args) > 1 {
-		switch os.Args[1] {
-		case "--dashboard", "--tui":
-			mode = "dashboard"
-		case "--gateway":
-			mode = "gateway"
-		case "--cli":
-			mode = "cli"
-		case "--foundation":
-			mode = "foundation"
-		case "--help", "-h":
-			fmt.Println("Usage: hermes-desktop [mode]")
-			fmt.Println()
-			fmt.Println("Modes (default: agent):")
-			fmt.Println("  (no flags)     Agent mode – run the Go agent interactively")
-			fmt.Println("  --dashboard    Start the Python web dashboard with embedded TUI")
-			fmt.Println("  --tui          Start the Python TUI (same as --dashboard)")
-			fmt.Println("  --gateway      Gateway-only mode (no dashboard)")
-			fmt.Println("  --cli          Launch the Python CLI")
-			fmt.Println("  --foundation   Show integrated feature inventory")
-			fmt.Println("  --help         Show this help")
-			return
-		default:
-			mode = "agent"
-		}
+	mode, help, err := parseMode(os.Args[1:])
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "hermes-desktop: %v\n\n", err)
+		printUsage(os.Stderr)
+		os.Exit(2)
+	}
+	if help {
+		printUsage(os.Stdout)
+		return
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	root := findProjectRoot()
-	if root == "" {
-		log.Fatal("could not find project root (hermes_cli/ not found)")
+	// Resolve the checkout and Python only for modes that use them.
+	// Agent and gateway modes are pure Go and return or run without
+	// either, so resolving them unconditionally made those modes fail
+	// outside a checkout or without Python for no benefit.
+	var root, py string
+	if modeNeedsProjectRoot(mode) {
+		root = findProjectRoot()
+		if root == "" {
+			log.Fatal("could not find project root (hermes_cli/ not found)")
+		}
+		fmt.Printf("  project: %s\n", root)
 	}
-
-	py, err := findPython()
-	if err != nil {
-		log.Fatalf("could not locate python: %v", err)
+	if modeNeedsPython(mode) {
+		var err error
+		py, err = findPython()
+		if err != nil {
+			log.Fatalf("could not locate python: %v", err)
+		}
+		fmt.Printf("  python:  %s\n", py)
 	}
-	fmt.Printf("  project: %s\n", root)
-	fmt.Printf("  python:  %s\n", py)
-	fmt.Println()
+	if root != "" || py != "" {
+		fmt.Println()
+	}
 
 	port := os.Getenv("HERMES_PORT")
 	if port == "" {
@@ -129,14 +250,10 @@ func main() {
 	case "dashboard", "tui":
 		// Dashboard (or TUI) mode – same launch path, the Python web server
 		// always serves the TUI when `--tui` flag is passed.
-		dashRunning := false
-		resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%s", port))
-		if err == nil && resp.StatusCode == http.StatusOK {
-			resp.Body.Close()
-			dashRunning = true
-			fmt.Printf("  dashboard already running on http://127.0.0.1:%s\n", port)
-		} else if err == nil {
-			resp.Body.Close()
+		url := dashboardBaseURL(port)
+		dashRunning := dashboardReadyAt(url)
+		if dashRunning {
+			fmt.Printf("  dashboard already running on %s\n", url)
 		}
 
 		var dashboardCmd *exec.Cmd
@@ -145,7 +262,7 @@ func main() {
 			if mode == "tui" {
 				// TUI flag already present in args above; keep it.
 			}
-			fmt.Printf("  starting dashboard on http://127.0.0.1:%s ...\n", port)
+			fmt.Printf("  starting dashboard on %s ...\n", url)
 
 			dashboardCmd = exec.CommandContext(ctx, py, args...)
 			dashboardCmd.Dir = root
@@ -158,22 +275,12 @@ func main() {
 			}
 
 			fmt.Print("  waiting for server")
-			for i := 0; i < 60; i++ {
-				dresp, derr := http.Get(fmt.Sprintf("http://127.0.0.1:%s", port))
-				if derr == nil && dresp.StatusCode == http.StatusOK {
-					dresp.Body.Close()
-					fmt.Println()
-					break
-				}
-				if derr == nil {
-					dresp.Body.Close()
-				}
-				fmt.Print(".")
-				time.Sleep(1 * time.Second)
+			if !waitForDashboard(url, 60, 1*time.Second) {
+				fmt.Println()
+				log.Fatalf("dashboard did not become ready at %s after 60 seconds; not opening browser", url)
 			}
+			fmt.Println()
 		}
-
-		url := fmt.Sprintf("http://127.0.0.1:%s", port)
 		fmt.Printf("\n  dashboard ready at %s\n", url)
 		fmt.Println()
 
@@ -203,7 +310,7 @@ func main() {
 		if err := ag.Run(ctx); err != nil {
 			log.Printf("agent run error: %v", err)
 		}
-		scanner := bufio.NewScanner(os.Stdin)
+		scanner := newStdinScanner(os.Stdin)
 		for {
 			fmt.Print("\n> ")
 			if !scanner.Scan() {
@@ -223,6 +330,9 @@ func main() {
 			} else {
 				fmt.Println(resp)
 			}
+		}
+		if err := scanner.Err(); err != nil {
+			fmt.Printf("input error: %v\n", err)
 		}
 		return
 

@@ -3,10 +3,16 @@ package adapters
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 )
+
+// MaxMCPConfigBytes caps an MCP config file loaded into memory.
+const MaxMCPConfigBytes = 1 << 20 // 1 MiB
 
 // ProviderRoute describes a provider selection with cost/preference awareness.
 type ProviderRoute struct {
@@ -54,6 +60,7 @@ func NewMCPAdapter(rootDir string) *MCPAdapter {
 
 // status returns a status payload for the MCP adapter (for diagnostics).
 func (a *MCPAdapter) status() map[string]any {
+	hasConfig := a.hasConfig()
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	enabled := 0
@@ -63,21 +70,20 @@ func (a *MCPAdapter) status() map[string]any {
 		}
 	}
 	return map[string]any{
-		"servers":      len(a.servers),
-		"enabled":      enabled,
-		"rootDir":      a.rootDir,
-		"hasConfig":    a.loadConfig() != nil,
+		"servers":   len(a.servers),
+		"enabled":   enabled,
+		"rootDir":   a.rootDir,
+		"hasConfig": hasConfig,
 	}
 }
 
-// loadConfig attempts to read MCP server configuration from the project.
-func (a *MCPAdapter) loadConfig() *os.File {
+// hasConfig reports whether an MCP config file exists in the project.
+// It stats the file instead of opening it, so Status never leaks a
+// file descriptor.
+func (a *MCPAdapter) hasConfig() bool {
 	cfgPath := filepath.Join(a.rootDir, ".mcp.json")
-	f, err := os.Open(cfgPath)
-	if err != nil {
-		return nil
-	}
-	return f
+	info, err := os.Stat(cfgPath)
+	return err == nil && !info.IsDir()
 }
 
 // NewHyperCodeAdapter creates a new HyperCode adapter.
@@ -120,7 +126,10 @@ func DefaultProviderRoutes() map[string][]ProviderRoute {
 // SelectProvider selects the best provider route based on request criteria.
 func SelectProvider(req ProviderRouteRequest) (ProviderRoute, error) {
 	routes := DefaultProviderRoutes()
-	taskType := req.TaskType
+	// Normalize like CostPreference below: a caller-supplied
+	// " Analysis " or "ANALYSIS" must route as analysis, not
+	// silently fall back to the coding candidates.
+	taskType := strings.ToLower(strings.TrimSpace(req.TaskType))
 	if taskType == "" {
 		taskType = "coding"
 	}
@@ -131,9 +140,9 @@ func SelectProvider(req ProviderRouteRequest) (ProviderRoute, error) {
 	if req.RequireLocal {
 		return ProviderRoute{Provider: "local", Model: "ollama", Reason: "local execution required", Cost: "free"}, nil
 	}
-	if req.CostPreference == "budget" {
+	if pref := strings.ToLower(strings.TrimSpace(req.CostPreference)); pref != "" {
 		for _, r := range candidates {
-			if r.Cost == "budget" {
+			if strings.ToLower(r.Cost) == pref {
 				return r, nil
 			}
 		}
@@ -160,15 +169,32 @@ func DiscoverMCPConfigs(rootDir string) ([]MCPConfig, error) {
 		filepath.Join(rootDir, "mcp.json"),
 	}
 	for _, path := range candidates {
-		data, err := os.ReadFile(path)
+		f, err := os.Open(path)
 		if err != nil {
 			continue
 		}
-		var cfg MCPConfig
-		if err := json.Unmarshal(data, &cfg); err != nil {
+		data, err := io.ReadAll(io.LimitReader(f, MaxMCPConfigBytes+1))
+		f.Close()
+		if err != nil || len(data) > MaxMCPConfigBytes {
 			continue
 		}
-		cfg.Enabled = true
+		// An explicit "enabled": false must stay disabled. Unmarshal
+		// through a pointer so an omitted field (default enabled)
+		// can be told apart from an explicit false; the previous
+		// code forced every discovered config to Enabled=true.
+		var fileCfg struct {
+			Name    string   `json:"name"`
+			Command string   `json:"command"`
+			Args    []string `json:"args,omitempty"`
+			Enabled *bool    `json:"enabled"`
+		}
+		if err := json.Unmarshal(data, &fileCfg); err != nil {
+			continue
+		}
+		cfg := MCPConfig{Name: fileCfg.Name, Command: fileCfg.Command, Args: fileCfg.Args, Enabled: true}
+		if fileCfg.Enabled != nil {
+			cfg.Enabled = *fileCfg.Enabled
+		}
 		configs = append(configs, cfg)
 	}
 	if configs == nil {
@@ -181,8 +207,14 @@ func DiscoverMCPConfigs(rootDir string) ([]MCPConfig, error) {
 func FormatProviderInfo() string {
 	out := fmt.Sprintf("%-20s %-20s %-10s %s\n", "PROVIDER", "MODEL", "COST", "USE CASE")
 	out += fmt.Sprintf("%-20s %-20s %-10s %s\n", "--------", "-----", "----", "--------")
-	for task, routes := range DefaultProviderRoutes() {
-		for _, r := range routes {
+	routesByTask := DefaultProviderRoutes()
+	tasks := make([]string, 0, len(routesByTask))
+	for task := range routesByTask {
+		tasks = append(tasks, task)
+	}
+	sort.Strings(tasks)
+	for _, task := range tasks {
+		for _, r := range routesByTask[task] {
 			out += fmt.Sprintf("%-20s %-20s %-10s %s\n", r.Provider, r.Model, r.Cost, task)
 		}
 	}

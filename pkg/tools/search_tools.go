@@ -3,9 +3,12 @@ package tools
 import (
 	"bufio"
 	"fmt"
+	"math"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/robertpelloni/hermes-agent/pkg/toolregistry"
@@ -84,19 +87,30 @@ func searchContentHandler(args map[string]any, _ map[string]any) (any, error) {
 	ignoreCase := getArgStr(args, "ignoreCase") == "true"
 	isLiteral := getArgStr(args, "literal") == "true"
 	contextLines := getArgInt(args, "context", 0)
+	if contextLines < 0 {
+		contextLines = 0
+	}
+	if contextLines > 20 {
+		contextLines = 20
+	}
 	limit := getArgInt(args, "limit", 100)
+	if limit < 1 {
+		limit = 100
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
 
-	var re *regexp.Regexp
+	pat := pattern
 	if isLiteral {
-		p := regexp.QuoteMeta(pattern)
-		if ignoreCase {
-			p = "(?i)" + p
-		}
-		re = regexp.MustCompile(p)
-	} else if ignoreCase {
-		re = regexp.MustCompile("(?i)" + pattern)
-	} else {
-		re = regexp.MustCompile(pattern)
+		pat = regexp.QuoteMeta(pattern)
+	}
+	if ignoreCase {
+		pat = "(?i)" + pat
+	}
+	re, err := regexp.Compile(pat)
+	if err != nil {
+		return nil, fmt.Errorf("invalid 'pattern' regex: %w", err)
 	}
 
 	type match struct {
@@ -110,8 +124,16 @@ func searchContentHandler(args map[string]any, _ map[string]any) (any, error) {
 	results := make([]match, 0)
 	matchCount := 0
 
-	err := filepath.Walk(searchDir, func(filePath string, info os.FileInfo, err error) error {
+	err = filepath.Walk(searchDir, func(filePath string, info os.FileInfo, err error) error {
 		if err != nil {
+			// A failure at the root (for example a missing search
+			// directory) must surface: returning nil here made Walk
+			// report success with zero matches, so a typo'd path
+			// looked like a search that simply found nothing.
+			// Per-entry failures below the root still skip that entry.
+			if filepath.Clean(filePath) == filepath.Clean(searchDir) {
+				return err
+			}
 			return nil
 		}
 		if info.IsDir() {
@@ -121,11 +143,9 @@ func searchContentHandler(args map[string]any, _ map[string]any) (any, error) {
 			return nil
 		}
 
-		if globFilter != "" {
-			matchGlob, _ := filepath.Match(globFilter, filepath.Base(filePath))
-			if !matchGlob {
-				return nil
-			}
+		relPath, _ := filepath.Rel(searchDir, filePath)
+		if globFilter != "" && !matchesGlobFilter(globFilter, relPath) {
+			return nil
 		}
 
 		// Skip binary files
@@ -138,44 +158,72 @@ func searchContentHandler(args map[string]any, _ map[string]any) (any, error) {
 		if err != nil {
 			return nil
 		}
-		defer f.Close()
 
+		// Stream the file instead of loading it whole: keep only the
+		// trailing context window and matches still awaiting after-context.
+		// Per-file results merge only on a clean scan, as before.
 		scanner := bufio.NewScanner(f)
 		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 
-		lines := make([]string, 0)
+		remaining := limit - matchCount
+		fileResults := make([]match, 0)
+		pending := make([]int, 0)
+		prev := make([]string, 0, contextLines)
+		fileMatches := 0
+		lineNum := 0
+
 		for scanner.Scan() {
-			lines = append(lines, scanner.Text())
+			line := scanner.Text()
+
+			stillPending := pending[:0]
+			for _, idx := range pending {
+				if len(fileResults[idx].ContextAfter) < contextLines {
+					fileResults[idx].ContextAfter = append(fileResults[idx].ContextAfter, line)
+				}
+				if len(fileResults[idx].ContextAfter) < contextLines {
+					stillPending = append(stillPending, idx)
+				}
+			}
+			pending = stillPending
+
+			if fileMatches < remaining && re.MatchString(line) {
+				before := make([]string, len(prev))
+				copy(before, prev)
+				fileResults = append(fileResults, match{
+					Path:          relPath,
+					Line:          lineNum + 1,
+					LineContent:   strings.TrimSpace(line),
+					ContextBefore: before,
+					ContextAfter:  make([]string, 0, contextLines),
+				})
+				if contextLines > 0 {
+					pending = append(pending, len(fileResults)-1)
+				}
+				fileMatches++
+			}
+
+			if contextLines > 0 {
+				prev = append(prev, line)
+				if len(prev) > contextLines {
+					prev = prev[len(prev)-contextLines:]
+				}
+			}
+			lineNum++
+
+			if fileMatches >= remaining && len(pending) == 0 {
+				break
+			}
 		}
-		if err := scanner.Err(); err != nil {
+		scanErr := scanner.Err()
+		_ = f.Close()
+		if scanErr != nil {
 			return nil
 		}
 
-		for lineNum, line := range lines {
-			if re.MatchString(line) {
-				relPath, _ := filepath.Rel(searchDir, filePath)
-
-				before := make([]string, 0, contextLines)
-				for i := max(0, lineNum-contextLines); i < lineNum; i++ {
-					before = append(before, lines[i])
-				}
-				after := make([]string, 0, contextLines)
-				for i := lineNum + 1; i <= min(len(lines)-1, lineNum+contextLines); i++ {
-					after = append(after, lines[i])
-				}
-
-				results = append(results, match{
-					Path:        relPath,
-					Line:        lineNum + 1,
-					LineContent: strings.TrimSpace(line),
-					ContextBefore: before,
-					ContextAfter:  after,
-				})
-				matchCount++
-				if matchCount >= limit {
-					break
-				}
-			}
+		results = append(results, fileResults...)
+		matchCount += fileMatches
+		if matchCount >= limit {
+			return filepath.SkipAll
 		}
 
 		return nil
@@ -206,12 +254,24 @@ func findFilesHandler(args map[string]any, _ map[string]any) (any, error) {
 	}
 
 	limit := getArgInt(args, "limit", 1000)
+	if limit < 1 {
+		limit = 1000
+	}
+	if limit > 10000 {
+		limit = 10000
+	}
 
 	files := make([]string, 0)
 	count := 0
 
 	err := filepath.Walk(searchDir, func(filePath string, info os.FileInfo, err error) error {
 		if err != nil {
+			// Same root-failure rule as searchContentHandler: a
+			// missing search directory is an error, not an empty
+			// result set.
+			if filepath.Clean(filePath) == filepath.Clean(searchDir) {
+				return err
+			}
 			return nil
 		}
 		if info.IsDir() {
@@ -221,17 +281,9 @@ func findFilesHandler(args map[string]any, _ map[string]any) (any, error) {
 			return nil
 		}
 
-		matched, err := filepath.Match(pattern, filepath.Base(filePath))
-		if err != nil {
-			return nil
-		}
-		if !matched {
-			// Also try matching the full relative path
-			relPath, _ := filepath.Rel(searchDir, filePath)
-			matched, _ = filepath.Match(pattern, relPath)
-		}
+		relPath, _ := filepath.Rel(searchDir, filePath)
+		matched := matchesGlobFilter(pattern, relPath)
 		if matched {
-			relPath, _ := filepath.Rel(searchDir, filePath)
 			files = append(files, relPath)
 			count++
 			if count >= limit {
@@ -261,6 +313,12 @@ func listDirectoryHandler(args map[string]any, _ map[string]any) (any, error) {
 	}
 
 	limit := getArgInt(args, "limit", 200)
+	if limit < 1 {
+		limit = 200
+	}
+	if limit > 10000 {
+		limit = 10000
+	}
 
 	entries, err := os.ReadDir(dirPath)
 	if err != nil {
@@ -312,7 +370,7 @@ func editFileHandler(args map[string]any, _ map[string]any) (any, error) {
 	newText := getArgStr(args, "new")
 
 	// Read the file
-	data, err := os.ReadFile(filePath)
+	data, err := readFileCapped(filePath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read file %s: %w", filePath, err)
 	}
@@ -330,6 +388,9 @@ func editFileHandler(args map[string]any, _ map[string]any) (any, error) {
 
 	// Apply replacement
 	newContent := strings.Replace(content, oldText, newText, 1)
+	if len(newContent) > maxFileWriteBytes {
+		return nil, fmt.Errorf("edited content exceeds %d bytes", maxFileWriteBytes)
+	}
 
 	// Write back
 	if err := os.WriteFile(filePath, []byte(newContent), 0644); err != nil {
@@ -344,6 +405,48 @@ func editFileHandler(args map[string]any, _ map[string]any) (any, error) {
 	}, nil
 }
 
+// matchesGlobFilter reports whether relPath matches a glob filter.
+// A pattern with no separator matches the file name at any depth
+// (the previous behavior); a pattern with separators matches the
+// slash-normalized relative path, where a "**" segment matches zero
+// or more path segments. filepath.Match alone cannot do this: it
+// treats "**" as two ordinary wildcards and uses the OS separator,
+// so the advertised patterns "**/*.ts" and "src/**/*.py" never
+// matched a nested file (and on Windows never matched at all).
+func matchesGlobFilter(pattern, relPath string) bool {
+	pat := strings.ReplaceAll(pattern, "\\", "/")
+	name := strings.ReplaceAll(relPath, "\\", "/")
+	if !strings.Contains(pat, "/") {
+		base := name[strings.LastIndex(name, "/")+1:]
+		matched, err := path.Match(pat, base)
+		return err == nil && matched
+	}
+	return matchPathSegments(strings.Split(pat, "/"), strings.Split(name, "/"))
+}
+
+// matchPathSegments matches glob pattern segments against path
+// segments; "**" consumes zero or more whole segments and every
+// other segment must match exactly one segment via path.Match.
+func matchPathSegments(patSegs, nameSegs []string) bool {
+	if len(patSegs) == 0 {
+		return len(nameSegs) == 0
+	}
+	if patSegs[0] == "**" {
+		if matchPathSegments(patSegs[1:], nameSegs) {
+			return true
+		}
+		return len(nameSegs) > 0 && matchPathSegments(patSegs, nameSegs[1:])
+	}
+	if len(nameSegs) == 0 {
+		return false
+	}
+	matched, err := path.Match(patSegs[0], nameSegs[0])
+	if err != nil || !matched {
+		return false
+	}
+	return matchPathSegments(patSegs[1:], nameSegs[1:])
+}
+
 // Helper functions
 
 func getArgStr(args map[string]any, key string) string {
@@ -355,17 +458,39 @@ func getArgStr(args map[string]any, key string) string {
 	return ""
 }
 
+// getArgInt reads an integer tool argument, falling back to def
+// when the argument is absent or not a valid integer. A float must
+// be finite, integral, and in int range: the previous int(val)
+// conversion silently truncated 1.9 to 1 and turned NaN/Inf into
+// implementation-defined values, so a malformed limit quietly
+// behaved like a different valid one. A string must parse in full
+// ("10abc" previously yielded 10 via Sscanf). Integral values,
+// including negatives, pass through unchanged; callers clamp them
+// to their documented ranges as before.
 func getArgInt(args map[string]any, key string, def int) int {
-	if v, ok := args[key]; ok {
-		switch val := v.(type) {
-		case float64:
-			return int(val)
-		case string:
-			var n int
-			if _, err := fmt.Sscanf(val, "%d", &n); err == nil {
-				return n
-			}
+	v, ok := args[key]
+	if !ok {
+		return def
+	}
+	switch val := v.(type) {
+	case float64:
+		if math.IsNaN(val) || math.IsInf(val, 0) || val != math.Trunc(val) {
+			return def
 		}
+		if val >= 9223372036854775808.0 || val < -9223372036854775808.0 {
+			return def
+		}
+		return int(val)
+	case int:
+		return val
+	case int64:
+		return int(val)
+	case string:
+		n, err := strconv.Atoi(strings.TrimSpace(val))
+		if err != nil {
+			return def
+		}
+		return n
 	}
 	return def
 }

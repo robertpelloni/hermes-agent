@@ -2,12 +2,33 @@ package tools
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/robertpelloni/hermes-agent/pkg/toolregistry"
 )
+
+const maxFileReadBytes = 2 << 20 // 2 MiB
+
+const maxFileWriteBytes = 2 << 20 // 2 MiB, mirrors the read cap
+
+func readFileCapped(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxFileReadBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxFileReadBytes {
+		return nil, fmt.Errorf("file exceeds %d bytes", maxFileReadBytes)
+	}
+	return data, nil
+}
 
 func init() {
 	// Register read_file
@@ -47,7 +68,7 @@ func readFileHandler(args map[string]any, _ map[string]any) (any, error) {
 		return nil, fmt.Errorf("'path' must be a string")
 	}
 	absPath := filepath.Clean(pathStr)
-	data, err := os.ReadFile(absPath)
+	data, err := readFileCapped(absPath)
 	if err != nil {
 		return nil, err
 	}
@@ -72,14 +93,21 @@ func writeFileHandler(args map[string]any, _ map[string]any) (any, error) {
 		return nil, fmt.Errorf("'content' must be a string")
 	}
 
+	if len(content) > maxFileWriteBytes {
+		return nil, fmt.Errorf("content exceeds %d bytes", maxFileWriteBytes)
+	}
+
 	mode := os.FileMode(0644)
 	if modeRaw, ok := args["mode"]; ok {
-		if modeStr, ok := modeRaw.(string); ok {
-			parsed, err := parseIntMode(modeStr)
-			if err == nil {
-				mode = os.FileMode(parsed)
-			}
+		modeStr, ok := modeRaw.(string)
+		if !ok {
+			return nil, fmt.Errorf("'mode' must be a string")
 		}
+		parsed, err := parseIntMode(modeStr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid 'mode': %w", err)
+		}
+		mode = os.FileMode(parsed)
 	}
 
 	absPath := filepath.Clean(pathStr)
@@ -94,8 +122,10 @@ func writeFileHandler(args map[string]any, _ map[string]any) (any, error) {
 }
 
 // parseIntMode parses a permission string like "0644" or "755" into a uint32.
+// Only permission bits (0000-0777) are accepted; setuid, setgid, and sticky
+// bits are rejected so a model-supplied mode cannot create privileged files.
 func parseIntMode(s string) (uint32, error) {
-	s = strings.TrimPrefix(s, "0")
+	s = strings.TrimSpace(s)
 	if s == "" {
 		return 0, fmt.Errorf("empty mode string")
 	}
@@ -105,6 +135,9 @@ func parseIntMode(s string) (uint32, error) {
 			return 0, fmt.Errorf("invalid octal digit '%c' in mode %q", c, s)
 		}
 		val = (val << 3) | uint32(c-'0')
+		if val > 0777 {
+			return 0, fmt.Errorf("mode %q exceeds 0777", s)
+		}
 	}
 	return val, nil
 }

@@ -34,6 +34,22 @@ func initSQLite() *sqliteDB {
 		return nil
 	}
 
+	// Serialize through one connection: SQLite allows a single writer,
+	// and a pooled handle otherwise hits SQLITE_BUSY under concurrent
+	// use. busy_timeout is set as a pragma because the DSN form is
+	// driver-specific and may be ignored.
+	db.SetMaxOpenConns(1)
+	for _, pragma := range []string{
+		`PRAGMA busy_timeout = 5000`,
+		`PRAGMA journal_mode = WAL`,
+		`PRAGMA synchronous = NORMAL`,
+	} {
+		if _, err := db.Exec(pragma); err != nil {
+			db.Close()
+			return nil
+		}
+	}
+
 	s := &sqliteDB{db: db}
 	if err := s.ensureSchema(); err != nil {
 		db.Close()
@@ -81,6 +97,9 @@ func (s *sqliteDB) loadMessages(sessionID string) ([]MessageRecord, error) {
 			return nil, err
 		}
 		msgs = append(msgs, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return msgs, nil
 }

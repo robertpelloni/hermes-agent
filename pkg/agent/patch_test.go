@@ -24,6 +24,19 @@ func TestApplyDiffBlock(t *testing.T) {
 	}
 }
 
+func TestApplyDiffBlockRejectsEmptySearch(t *testing.T) {
+	content := "func main() {}\n"
+	for _, search := range []string{"", "   ", "\n\t \r\n"} {
+		result, err := ApplyDiffBlock(content, search, "replacement")
+		if err == nil {
+			t.Fatalf("search %q: expected error, got result %q", search, result)
+		}
+		if result != "" {
+			t.Fatalf("search %q: expected empty result, got %q", search, result)
+		}
+	}
+}
+
 func TestApplyDiffBlockNotFound(t *testing.T) {
 	content := `func main() {
 	fmt.Println("Hello")

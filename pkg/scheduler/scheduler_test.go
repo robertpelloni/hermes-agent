@@ -34,8 +34,24 @@ func TestParseDuration(t *testing.T) {
 	}
 }
 
+func TestParseTimeInvalidBounds(t *testing.T) {
+	for _, s := range []string{"24:00", "25:99", "9:60", "-1:00", "9:-1"} {
+		if _, _, err := parseTime(s); err == nil {
+			t.Errorf("parseTime(%q) expected error", s)
+		}
+	}
+	if h, m, err := parseTime("23:59"); err != nil || h != 23 || m != 59 {
+		t.Errorf("parseTime(23:59) = %d,%d,%v, want 23,59,nil", h, m, err)
+	}
+	for _, s := range []string{"every monday 25:00", "every monday 9:99"} {
+		if _, _, _, err := parseSchedule(s); err == nil {
+			t.Errorf("parseSchedule(%q) expected error", s)
+		}
+	}
+}
+
 func TestParseDurationInvalid(t *testing.T) {
-	invalid := []string{"", "abc", "xyz", "1.5d", "-1h"}
+	invalid := []string{"", "abc", "xyz", "1.5d", "-1h", "0d", "-2d", "0w", "-1w", "10000000000d", "10000000000w"}
 	for _, s := range invalid {
 		_, err := parseDuration(s)
 		if err == nil {
@@ -518,4 +534,284 @@ func TestRunHistory(t *testing.T) {
 	if !found {
 		t.Error("job not found in history")
 	}
+}
+
+func TestSlowJobNotRedispatchWhileRunning(t *testing.T) {
+	s := NewWithTick(10 * time.Millisecond)
+	var starts atomic.Int32
+	release := make(chan struct{})
+	err := s.AddJob(&Job{
+		Name:     "slow",
+		Schedule: "50ms",
+		Handler: func() {
+			starts.Add(1)
+			<-release
+		},
+	})
+	if err != nil {
+		t.Fatalf("AddJob error: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.Start(ctx)
+	defer s.Stop()
+
+	// Wait for the first dispatch, then let many ticks pass while
+	// the handler is still blocked. Before the fix, every tick
+	// dispatched the same job again because NextRun stayed past.
+	deadline := time.Now().Add(2 * time.Second)
+	for starts.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if starts.Load() == 0 {
+		t.Fatal("slow job never started")
+	}
+	time.Sleep(200 * time.Millisecond)
+	if got := starts.Load(); got != 1 {
+		t.Fatalf("expected 1 concurrent start while handler blocked, got %d", got)
+	}
+	close(release)
+}
+
+func TestAddJobRejectsNilAndNilHandler(t *testing.T) {
+	s := New()
+	if err := s.AddJob(nil); err == nil {
+		t.Error("expected error for nil job")
+	}
+	if err := s.AddJob(&Job{Name: "no-handler", Schedule: "1h"}); err == nil {
+		t.Error("expected error for nil handler")
+	}
+}
+
+func TestAddJobCopiesCallerJob(t *testing.T) {
+	s := New()
+	caller := &Job{Name: "copy-in", Schedule: "1h", Handler: func() {}}
+	if err := s.AddJob(caller); err != nil {
+		t.Fatalf("AddJob error: %v", err)
+	}
+	// Mutating the caller's handle after registration must not
+	// rewrite the stored job.
+	caller.Paused = true
+	caller.NextRun = time.Time{}
+	jobs := s.ListJobs()
+	if len(jobs) != 1 {
+		t.Fatalf("expected 1 job, got %d", len(jobs))
+	}
+	if jobs[0].Paused {
+		t.Error("stored job Paused changed via caller handle")
+	}
+	if jobs[0].NextRun.IsZero() {
+		t.Error("stored job NextRun cleared via caller handle")
+	}
+}
+
+func TestListJobsReturnsCopies(t *testing.T) {
+	s := New()
+	if err := s.AddJob(&Job{Name: "copy-out", Schedule: "1h", Handler: func() {}}); err != nil {
+		t.Fatalf("AddJob error: %v", err)
+	}
+	first := s.ListJobs()
+	if len(first) != 1 {
+		t.Fatalf("expected 1 job, got %d", len(first))
+	}
+	first[0].Paused = true
+	first[0].NextRun = time.Time{}
+	second := s.ListJobs()
+	if len(second) != 1 {
+		t.Fatalf("expected 1 job, got %d", len(second))
+	}
+	if second[0].Paused {
+		t.Error("stored job Paused changed via ListJobs handle")
+	}
+	if second[0].NextRun.IsZero() {
+		t.Error("stored job NextRun cleared via ListJobs handle")
+	}
+}
+
+func TestSchedulerRestartsAfterContextCancel(t *testing.T) {
+	s := NewWithTick(10 * time.Millisecond)
+	var calls atomic.Int32
+	if err := s.AddJob(&Job{
+		Name:     "restartable",
+		Schedule: "50ms",
+		Handler:  func() { calls.Add(1) },
+	}); err != nil {
+		t.Fatalf("AddJob error: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	s.Start(ctx)
+	cancel()
+
+	// Wait for the first loop to notice the cancellation and
+	// clear its running flag. Before the fix it never did, so
+	// the second Start below was a no-op and the job never ran.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		s.mu.Lock()
+		running := s.running
+		s.mu.Unlock()
+		if !running {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	s.mu.Lock()
+	stillRunning := s.running
+	s.mu.Unlock()
+	if stillRunning {
+		t.Fatal("running flag still set after context cancellation")
+	}
+
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	s.Start(ctx2)
+	defer s.Stop()
+
+	deadline = time.Now().Add(2 * time.Second)
+	for calls.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if calls.Load() == 0 {
+		t.Fatal("job did not run after scheduler restart")
+	}
+}
+
+func TestSchedulerRestartAfterStopRunsAgain(t *testing.T) {
+	s := NewWithTick(10 * time.Millisecond)
+	var calls atomic.Int32
+	if err := s.AddJob(&Job{
+		Name:     "stop-start",
+		Schedule: "50ms",
+		Handler:  func() { calls.Add(1) },
+	}); err != nil {
+		t.Fatalf("AddJob error: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.Start(ctx)
+	s.Stop()
+
+	// Let the stopped loop exit, then start again: the old loop
+	// must not clear the new loop's running flag, and the new
+	// loop must actually tick.
+	time.Sleep(100 * time.Millisecond)
+	s.Start(ctx)
+	defer s.Stop()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for calls.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if calls.Load() == 0 {
+		t.Fatal("job did not run after Stop/Start cycle")
+	}
+	s.mu.Lock()
+	running := s.running
+	s.mu.Unlock()
+	if !running {
+		t.Error("running flag cleared by the replaced loop")
+	}
+}
+
+func TestReusedListHandleReRegisteredStaysIsolated(t *testing.T) {
+	s := New()
+	if err := s.AddJob(&Job{Name: "reuse", Schedule: "1h", Handler: func() {}}); err != nil {
+		t.Fatalf("AddJob error: %v", err)
+	}
+	handle := s.ListJobs()[0]
+	if err := s.RemoveJob("reuse"); err != nil {
+		t.Fatalf("RemoveJob error: %v", err)
+	}
+	// Store the fetched handle again under its own name, then
+	// mutate that handle: the stored copy must stay isolated.
+	if err := s.AddJob(handle); err != nil {
+		t.Fatalf("AddJob(reused handle) error: %v", err)
+	}
+	handle.Paused = true
+	jobs := s.ListJobs()
+	if len(jobs) != 1 {
+		t.Fatalf("expected 1 job, got %d", len(jobs))
+	}
+	if jobs[0].Paused {
+		t.Error("stored job Paused changed via reused ListJobs handle")
+	}
+}
+
+func TestAddJobRejectsEmptyAndBlankName(t *testing.T) {
+	s := New()
+	for _, name := range []string{"", "   ", "\t\n"} {
+		if err := s.AddJob(&Job{Name: name, Schedule: "1h", Handler: func() {}}); err == nil {
+			t.Errorf("AddJob with name %q: expected error, got nil", name)
+		}
+	}
+	if got := len(s.ListJobs()); got != 0 {
+		t.Fatalf("expected 0 jobs after rejected adds, got %d", got)
+	}
+}
+
+func TestAddJobTrimsNameAndPreservesPaused(t *testing.T) {
+	s := New()
+	if err := s.AddJob(&Job{Name: "  paused-job  ", Schedule: "1h", Handler: func() {}, Paused: true}); err != nil {
+		t.Fatalf("AddJob error: %v", err)
+	}
+	jobs := s.ListJobs()
+	if len(jobs) != 1 {
+		t.Fatalf("expected 1 job, got %d", len(jobs))
+	}
+	if jobs[0].Name != "paused-job" {
+		t.Fatalf("stored name = %q, want trimmed %q", jobs[0].Name, "paused-job")
+	}
+	if !jobs[0].Paused {
+		t.Fatal("job added with Paused=true was stored unpaused")
+	}
+	// Trimmed lookups resolve the stored job.
+	if err := s.ResumeJob(" paused-job "); err != nil {
+		t.Fatalf("ResumeJob with padded name error: %v", err)
+	}
+	if err := s.PauseJob("paused-job"); err != nil {
+		t.Fatalf("PauseJob error: %v", err)
+	}
+	if err := s.RemoveJob("  paused-job"); err != nil {
+		t.Fatalf("RemoveJob with padded name error: %v", err)
+	}
+	if got := len(s.ListJobs()); got != 0 {
+		t.Fatalf("expected 0 jobs after remove, got %d", got)
+	}
+	// A padded duplicate of an existing name is still a duplicate.
+	if err := s.AddJob(&Job{Name: "dup2", Schedule: "1h", Handler: func() {}}); err != nil {
+		t.Fatalf("AddJob error: %v", err)
+	}
+	if err := s.AddJob(&Job{Name: " dup2 ", Schedule: "1h", Handler: func() {}}); err == nil {
+		t.Fatal("expected duplicate error for padded name")
+	}
+}
+
+func TestNewWithTickNonPositiveUsesDefault(t *testing.T) {
+	for _, tick := range []time.Duration{0, -time.Second} {
+		if got := NewWithTick(tick).tick; got != defaultTick {
+			t.Errorf("NewWithTick(%v).tick = %v, want default %v", tick, got, defaultTick)
+		}
+	}
+	if got := NewWithTick(10 * time.Millisecond).tick; got != 10*time.Millisecond {
+		t.Errorf("NewWithTick(10ms).tick = %v, want 10ms", got)
+	}
+	if got := New().tick; got != defaultTick {
+		t.Errorf("New().tick = %v, want default %v", got, defaultTick)
+	}
+}
+
+func TestSchedulerNonPositiveTickDoesNotPanicOnStart(t *testing.T) {
+	// A scheduler whose tick was left non-positive (zero value or a
+	// bad constructor argument before the fallback existed) must
+	// still start: time.NewTicker panics on such durations inside
+	// the run-loop goroutine, which crashes the whole process, so
+	// this test fails by crashing the test binary on the old code.
+	s := NewWithTick(0)
+	s.tick = 0
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.Start(ctx)
+	s.Stop()
 }

@@ -3,6 +3,7 @@ package tools
 import (
     "context"
     "fmt"
+    "strings"
     "time"
 
     "github.com/robertpelloni/hermes-agent/pkg/subcmd"
@@ -40,9 +41,10 @@ func ollamaRunHandler(args map[string]any, ctx map[string]any) (any, error) {
         return nil, fmt.Errorf("missing 'model'")
     }
     model, ok := modelRaw.(string)
-    if !ok || model == "" {
+    if !ok || strings.TrimSpace(model) == "" {
         return nil, fmt.Errorf("'model' must be a non‑empty string")
     }
+    model = strings.TrimSpace(model)
     promptRaw, ok := args["prompt"]
     if !ok {
         return nil, fmt.Errorf("missing 'prompt'")
@@ -50,6 +52,10 @@ func ollamaRunHandler(args map[string]any, ctx map[string]any) (any, error) {
     prompt, ok := promptRaw.(string)
     if !ok {
         return nil, fmt.Errorf("'prompt' must be a string")
+    }
+    prompt = strings.TrimSpace(prompt)
+    if prompt == "" {
+        return nil, fmt.Errorf("'prompt' must be a non-empty string")
     }
     cliArgs := []string{"run", model, prompt}
     if jsonRaw, ok := args["json"]; ok {

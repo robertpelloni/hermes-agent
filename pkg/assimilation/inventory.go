@@ -193,6 +193,18 @@ func FormatInventory() string {
 	}
 
 	categories := []string{"control-plane", "foundation", "coding-agent", "provider", "agent-core", "runtime", "computer-use", "agent-platform", "tui", "orchestrator"}
+	known := make(map[string]bool, len(categories))
+	for _, cat := range categories {
+		known[cat] = true
+	}
+	var extra []string
+	for cat := range byCategory {
+		if !known[cat] {
+			extra = append(extra, cat)
+		}
+	}
+	sort.Strings(extra)
+	categories = append(categories, extra...)
 	for _, cat := range categories {
 		items, ok := byCategory[cat]
 		if !ok || len(items) == 0 {

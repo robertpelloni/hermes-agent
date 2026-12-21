@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -65,6 +66,50 @@ func TestAdrenalineChatWrapper(t *testing.T) {
 	for i := range expectedCmd {
 		if captured[i] != expectedCmd[i] {
 			t.Errorf("arg[%d]: got %q, want %q", i, captured[i], expectedCmd[i])
+		}
+	}
+}
+
+func TestAdrenalineChatRejectsBlankPromptAndBadModel(t *testing.T) {
+	cases := []struct {
+		name string
+		args map[string]any
+		want string
+	}{
+		{"empty prompt", map[string]any{"prompt": ""}, "'prompt'"},
+		{"blank prompt", map[string]any{"prompt": "  \t "}, "'prompt'"},
+		{"non-string model", map[string]any{"prompt": "hi", "model": 42}, "'model'"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := adrenalineChatHandler(tc.args, nil)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want error containing %s", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestAdrenalineChatTrimsPromptAndModel(t *testing.T) {
+	mockBin := buildMockBinary(t, "adrenaline")
+	oldPath := os.Getenv("PATH")
+	os.Setenv("PATH", filepath.Dir(mockBin)+string(os.PathListSeparator)+oldPath)
+	defer os.Setenv("PATH", oldPath)
+	out, err := adrenalineChatHandler(map[string]any{"prompt": "  hello  ", "model": " claude-3 "}, nil)
+	if err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	var captured []string
+	if err := json.Unmarshal([]byte(out.(string)), &captured); err != nil {
+		t.Fatalf("failed to parse mock output: %v", out)
+	}
+	want := []string{"chat", "hello", "--model", "claude-3"}
+	if len(captured) != len(want) {
+		t.Fatalf("captured = %v, want %v", captured, want)
+	}
+	for i := range want {
+		if captured[i] != want[i] {
+			t.Errorf("arg[%d]: got %q, want %q", i, captured[i], want[i])
 		}
 	}
 }

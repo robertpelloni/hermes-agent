@@ -3,6 +3,7 @@ package repomap
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -42,6 +43,9 @@ type Stats struct {
 	MentionMatch int `json:"mentionMatch"`
 }
 
+// MaxFileBytes caps a single file loaded into memory during a walk.
+const MaxFileBytes = 2 << 20 // 2 MiB
+
 // DefaultIgnoredPatterns lists files/dirs commonly excluded from repo maps.
 var DefaultIgnoredPatterns = map[string]bool{
 	".git": true, "node_modules": true, ".venv": true, "venv": true,
@@ -80,6 +84,13 @@ func Generate(opts Options) (*Result, error) {
 
 	walkFn := func(path string, info os.FileInfo, err error) error {
 		if err != nil {
+			// A failure at the root (for example a missing base
+			// directory) must surface: returning nil here made Walk
+			// report success with an empty map, so callers recorded
+			// an empty repo map as if the tree were really empty.
+			if path == baseDir {
+				return err
+			}
 			return nil
 		}
 		if info.IsDir() {
@@ -91,9 +102,27 @@ func Generate(opts Options) (*Result, error) {
 
 		stats.TotalFiles++
 
+		// The ignore list names files as well as directories
+		// (uv.lock, pnpm-lock.yaml, package-lock.json), but it was
+		// only consulted for directories above, so lockfiles were
+		// read, ranked, and spent the MaxFiles budget.
+		if DefaultIgnoredPatterns[info.Name()] {
+			stats.Skipped++
+			return nil
+		}
+
 		relPath, err := filepath.Rel(baseDir, path)
 		if err != nil {
 			relPath = path
+		}
+
+		// Honor IncludeTests: the field was declared but never
+		// consulted, so the default (false) still mapped every test
+		// file and crowded the ranked result with files the caller
+		// asked to leave out.
+		if !opts.IncludeTests && isTestFile(relPath) {
+			stats.Skipped++
+			return nil
 		}
 
 		// Skip certain extensions by default
@@ -101,6 +130,11 @@ func Generate(opts Options) (*Result, error) {
 		if ext == ".exe" || ext == ".dll" || ext == ".so" || ext == ".dylib" ||
 			ext == ".jpg" || ext == ".png" || ext == ".gif" || ext == ".ico" ||
 			ext == ".woff2" || ext == ".ttf" || ext == ".eot" {
+			stats.Skipped++
+			return nil
+		}
+
+		if info.Size() > MaxFileBytes {
 			stats.Skipped++
 			return nil
 		}
@@ -133,7 +167,9 @@ func Generate(opts Options) (*Result, error) {
 		return nil
 	}
 
-	filepath.Walk(baseDir, walkFn)
+	if err := filepath.Walk(baseDir, walkFn); err != nil {
+		return nil, fmt.Errorf("walking base dir: %w", err)
+	}
 
 	// Sort by rank descending
 	sort.Slice(files, func(i, j int) bool {
@@ -173,6 +209,24 @@ func Generate(opts Options) (*Result, error) {
 		Stats:        stats,
 		RankedIdents: rankedIdents,
 	}, nil
+}
+
+// isTestFile reports whether relPath looks like a test file, by
+// directory (test/tests/__tests__ at any depth) or by the naming
+// conventions of the languages this map covers: Go _test.go, Python
+// test_*.py and *_test.py, and JS/TS *.test.* / *.spec.* files.
+func isTestFile(relPath string) bool {
+	slash := strings.ToLower(filepath.ToSlash(relPath))
+	for _, seg := range strings.Split(slash, "/") {
+		if seg == "test" || seg == "tests" || seg == "__tests__" {
+			return true
+		}
+	}
+	base := path.Base(slash)
+	return (strings.HasPrefix(base, "test_") && strings.HasSuffix(base, ".py")) ||
+		strings.Contains(base, "_test.") ||
+		strings.Contains(base, ".test.") ||
+		strings.Contains(base, ".spec.")
 }
 
 func calculateRank(relPath string, lineCount int, mentionSet, identSet map[string]bool, content []byte) int {

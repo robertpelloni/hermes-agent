@@ -20,6 +20,16 @@ type GraphStore struct {
     db *sql.DB
 }
 
+const (
+	// MaxGraphQueryNodes caps how many nodes a single Query call returns,
+	// so a model-supplied "MATCH (n) RETURN n" cannot load the whole graph.
+	MaxGraphQueryNodes = 1000
+	// MaxGraphDepth caps FindRelated traversal depth.
+	MaxGraphDepth = 10
+	// MaxGraphRelatedNodes caps FindRelated result size.
+	MaxGraphRelatedNodes = 1000
+)
+
 // NewGraphStore creates (or opens) the SQLite database and ensures the
 // required tables exist. It returns nil on failure.
 func NewGraphStore() *GraphStore {
@@ -35,6 +45,11 @@ func NewGraphStore() *GraphStore {
         return nil
     }
     return g
+}
+
+// Close closes the underlying database handle.
+func (g *GraphStore) Close() error {
+	return g.db.Close()
 }
 
 // ensureSchema creates the nodes and edges tables if they don't exist.
@@ -64,7 +79,8 @@ func (g *GraphStore) ensureSchema() error {
 
 // AddNode inserts or replaces a node with the given ID and payload.
 func (g *GraphStore) AddNode(id string, payload any) error {
-    if strings.TrimSpace(id) == "" {
+    id = strings.TrimSpace(id)
+    if id == "" {
         return fmt.Errorf("node id cannot be empty")
     }
     // Encode payload as JSON.
@@ -81,7 +97,10 @@ func (g *GraphStore) AddNode(id string, payload any) error {
 
 // AddEdge creates a directed edge from src to dst with a relationship label.
 func (g *GraphStore) AddEdge(src, dst, rel string) error {
-    if strings.TrimSpace(src) == "" || strings.TrimSpace(dst) == "" || strings.TrimSpace(rel) == "" {
+    src = strings.TrimSpace(src)
+    dst = strings.TrimSpace(dst)
+    rel = strings.TrimSpace(rel)
+    if src == "" || dst == "" || rel == "" {
         return fmt.Errorf("src, dst and rel must be non-empty")
     }
     _, err := g.db.Exec(`INSERT OR REPLACE INTO edges (src, dst, rel) VALUES (?,?,?)`, src, dst, rel)
@@ -94,8 +113,12 @@ func (g *GraphStore) AddEdge(src, dst, rel string) error {
 // FindRelated returns nodes reachable from the given node ID up to the
 // specified depth (number of hops). Depth 0 returns the starting node only.
 func (g *GraphStore) FindRelated(id string, depth int) ([]Node, error) {
+    id = strings.TrimSpace(id)
     if depth < 0 {
         return nil, fmt.Errorf("depth cannot be negative")
+    }
+    if depth > MaxGraphDepth {
+        depth = MaxGraphDepth
     }
     visited := map[string]bool{id: true}
     frontier := []string{id}
@@ -121,6 +144,9 @@ func (g *GraphStore) FindRelated(id string, depth int) ([]Node, error) {
     for d := 0; d <= depth && len(frontier) > 0; d++ {
         nextFrontier := []string{}
         for _, cur := range frontier {
+            if len(result) >= MaxGraphRelatedNodes {
+                break
+            }
             // Load node data.
             n, err := loadNode(cur)
             if err != nil {
@@ -145,6 +171,10 @@ func (g *GraphStore) FindRelated(id string, depth int) ([]Node, error) {
                     nextFrontier = append(nextFrontier, dst)
                 }
             }
+            if err := rows.Err(); err != nil {
+                rows.Close()
+                return nil, err
+            }
             rows.Close()
         }
         frontier = nextFrontier
@@ -153,13 +183,13 @@ func (g *GraphStore) FindRelated(id string, depth int) ([]Node, error) {
 }
 
 // Query executes a very small DSL supporting two patterns:
-//   1. "MATCH (n) RETURN n" – returns all nodes.
-//   2. "MATCH (n)-[:REL]->(m) WHERE n.id = \"ID\" RETURN m" – returns direct neighbors.
+//   1. "MATCH (n) RETURN n" – returns up to MaxGraphQueryNodes nodes.
+//   2. "MATCH (n)-[:REL]->(m) WHERE n.id = \"ID\" RETURN m" – returns direct neighbors (capped).
 func (g *GraphStore) Query(q string) ([]Node, error) {
     q = strings.TrimSpace(q)
     // Pattern 1
     if strings.EqualFold(q, "MATCH (n) RETURN n") {
-        rows, err := g.db.Query(`SELECT id, payload FROM nodes`)
+        rows, err := g.db.Query(`SELECT id, payload FROM nodes LIMIT ?`, MaxGraphQueryNodes)
         if err != nil {
             return nil, err
         }
@@ -176,6 +206,9 @@ func (g *GraphStore) Query(q string) ([]Node, error) {
             }
             nodes = append(nodes, Node{ID: id, Payload: payload})
         }
+        if err := rows.Err(); err != nil {
+            return nil, err
+        }
         return nodes, nil
     }
     // Pattern 2 – simple parsing for "MATCH (n)-[:REL]->(m) WHERE n.id = \"ID\" RETURN m"
@@ -187,7 +220,7 @@ func (g *GraphStore) Query(q string) ([]Node, error) {
         if relStart == -1 || relEnd == -1 || relEnd <= relStart+2 {
             return nil, fmt.Errorf("invalid relationship syntax")
         }
-        rel := q[relStart+2 : relEnd]
+        rel := strings.TrimSpace(q[relStart+2 : relEnd])
 
         // Extract source ID after "n.id = \""
         idPrefix := "n.id = \""
@@ -201,23 +234,34 @@ func (g *GraphStore) Query(q string) ([]Node, error) {
         if end == -1 {
             return nil, fmt.Errorf("unterminated source ID quote")
         }
-        idVal := q[start : start+end]
+        idVal := strings.TrimSpace(q[start : start+end])
 
         // Query edges for this src ID and relationship.
-        rows, err := g.db.Query(`SELECT dst FROM edges WHERE src = ? AND rel = ?`, idVal, rel)
+        rows, err := g.db.Query(`SELECT dst FROM edges WHERE src = ? AND rel = ? LIMIT ?`, idVal, rel, MaxGraphQueryNodes)
         if err != nil {
             return nil, err
         }
         defer rows.Close()
-        var nodes []Node
+        // Collect destinations before loading payloads: issuing a
+        // QueryRow while these rows are open needs a second connection,
+        // which deadlocks when the pool is capped at one connection.
+        var dsts []string
         for rows.Next() {
             var dst string
             if err := rows.Scan(&dst); err != nil {
                 return nil, err
             }
+            dsts = append(dsts, dst)
+        }
+        if err := rows.Err(); err != nil {
+            return nil, err
+        }
+        rows.Close()
+        var nodes []Node
+        for _, dst := range dsts {
             // Load node data for each dst.
             var payloadStr string
-            err = g.db.QueryRow(`SELECT payload FROM nodes WHERE id = ?`, dst).Scan(&payloadStr)
+            err := g.db.QueryRow(`SELECT payload FROM nodes WHERE id = ?`, dst).Scan(&payloadStr)
             if err != nil {
                 if err == sql.ErrNoRows {
                     continue

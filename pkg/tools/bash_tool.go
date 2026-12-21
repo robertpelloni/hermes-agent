@@ -1,11 +1,11 @@
 package tools
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"time"
 
@@ -35,6 +35,71 @@ type BashResult struct {
 	ExitCode int    `json:"exitCode"`
 }
 
+const (
+	defaultBashTimeout = 30 * time.Second
+	maxBashTimeout     = 10 * time.Minute
+	maxBashOutputBytes = 1 << 20 // 1 MiB per stream (stdout, stderr)
+)
+
+// cappedOutputBuffer retains at most limit bytes so a noisy command
+// cannot grow memory without bound. Write always reports len(p) so
+// exec.Cmd does not surface a short-write error when discarding.
+type cappedOutputBuffer struct {
+	limit     int
+	buf       []byte
+	truncated bool
+}
+
+func (b *cappedOutputBuffer) Write(p []byte) (int, error) {
+	remaining := b.limit - len(b.buf)
+	if remaining <= 0 {
+		b.truncated = b.truncated || len(p) > 0
+		return len(p), nil
+	}
+	if len(p) > remaining {
+		b.buf = append(b.buf, p[:remaining]...)
+		b.truncated = true
+		return len(p), nil
+	}
+	b.buf = append(b.buf, p...)
+	return len(p), nil
+}
+
+func (b *cappedOutputBuffer) String() string {
+	if b.truncated {
+		return string(b.buf) + "\n[output truncated]"
+	}
+	return string(b.buf)
+}
+
+// shellCommandFor returns the shell invocation for goos. Windows has
+// no bash by default, so it keeps using cmd; every other platform
+// uses sh, which is present on Linux and macOS. Hardcoding cmd made
+// the bash tool return exit code -1 with no output off Windows.
+func shellCommandFor(goos, command string) (string, []string) {
+	if goos == "windows" {
+		return "cmd", []string{"/c", command}
+	}
+	return "sh", []string{"-c", command}
+}
+
+func shellCommand(command string) (string, []string) {
+	return shellCommandFor(runtime.GOOS, command)
+}
+
+// parseBashTimeout parses the model-supplied timeout, falling back to the
+// default on invalid or non-positive values and clamping to the maximum.
+func parseBashTimeout(timeoutStr string) time.Duration {
+	duration, err := time.ParseDuration(timeoutStr)
+	if err != nil || duration <= 0 {
+		return defaultBashTimeout
+	}
+	if duration > maxBashTimeout {
+		return maxBashTimeout
+	}
+	return duration
+}
+
 func bashHandler(args map[string]any, ctxParams map[string]any) (any, error) {
 	cmdRaw, ok := args["command"]
 	if !ok {
@@ -44,6 +109,9 @@ func bashHandler(args map[string]any, ctxParams map[string]any) (any, error) {
 	if !ok {
 		return nil, fmt.Errorf("'command' must be a string")
 	}
+	if strings.TrimSpace(command) == "" {
+		return nil, fmt.Errorf("'command' must be a non-empty string")
+	}
 
 	timeoutStr := "30s"
 	if tRaw, ok := args["timeout"]; ok {
@@ -52,10 +120,7 @@ func bashHandler(args map[string]any, ctxParams map[string]any) (any, error) {
 		}
 	}
 
-	duration, err := time.ParseDuration(timeoutStr)
-	if err != nil {
-		duration = 30 * time.Second
-	}
+	duration := parseBashTimeout(timeoutStr)
 
 	workdir := ""
 	if wRaw, ok := args["workdir"]; ok {
@@ -64,15 +129,26 @@ func bashHandler(args map[string]any, ctxParams map[string]any) (any, error) {
 		}
 	}
 
-	// Background mode
+	// Background mode: run under the timeout and reap the child.
+	// Start is called synchronously so a start failure (for example a
+	// missing workdir or shell) is reported to the caller instead of
+	// returning "started" for a command that never launched.
 	if bgRaw, ok := args["background"]; ok {
 		if bg, ok := bgRaw.(string); ok && strings.ToLower(bg) == "true" {
+			ctx, cancel := context.WithTimeout(context.Background(), duration)
+			shell, shellArgs := shellCommand(command)
+			cmd := exec.CommandContext(ctx, shell, shellArgs...)
+			if workdir != "" {
+				cmd.Dir = workdir
+			}
+			cmd.Env = os.Environ()
+			if err := cmd.Start(); err != nil {
+				cancel()
+				return nil, fmt.Errorf("failed to start background command: %w", err)
+			}
 			go func() {
-				cmd := exec.Command("cmd", "/c", command)
-				if workdir != "" {
-					cmd.Dir = workdir
-				}
-				_ = cmd.Start()
+				defer cancel()
+				_ = cmd.Wait()
 			}()
 			return map[string]string{"status": "started", "message": "Command started in background"}, nil
 		}
@@ -81,10 +157,12 @@ func bashHandler(args map[string]any, ctxParams map[string]any) (any, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), duration)
 	defer cancel()
 
-	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, "cmd", "/c", command)
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout := &cappedOutputBuffer{limit: maxBashOutputBytes}
+	stderr := &cappedOutputBuffer{limit: maxBashOutputBytes}
+	shell, shellArgs := shellCommand(command)
+	cmd := exec.CommandContext(ctx, shell, shellArgs...)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	if workdir != "" {
 		cmd.Dir = workdir
 	}

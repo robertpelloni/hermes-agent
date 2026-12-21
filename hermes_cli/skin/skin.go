@@ -66,10 +66,27 @@ spinner:
 tool_prefix: "•"`,
 }
 
+// validSkinName reports whether name is safe to use as a skin file
+// name. Skin names become "<name>.yaml" under the skins directory, so
+// a name with a path separator, a dot segment, or a drive/ADS colon
+// would let Load read a YAML file outside that directory.
+func validSkinName(name string) bool {
+    if name == "" || name == "." || name == ".." {
+        return false
+    }
+    if strings.ContainsAny(name, "/\\:") || strings.ContainsRune(name, 0) {
+        return false
+    }
+    return filepath.Base(name) == name && !filepath.IsAbs(name)
+}
+
 // Load returns a Skin by name. It first checks user‑installed skins under
 // $HERMES_HOME/skins/<name>.yaml, then falls back to the built‑in collection.
 func Load(name string) (*Skin, error) {
     name = strings.TrimSpace(name)
+    if !validSkinName(name) {
+        return nil, fmt.Errorf("invalid skin name %q", name)
+    }
     // 1. User‑installed skin.
     if home := os.Getenv("HERMES_HOME"); home != "" {
         userPath := filepath.Join(home, "skins", name+".yaml")

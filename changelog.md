@@ -1,5 +1,14 @@
 # changelog
 
+## 2.0.0-build.2 (2026-12-20)
+
+### fixed
+- pkg/memory SQLite isolation: tests set USERPROFILE as well as HOME (os.UserHomeDir ignores HOME on Windows), so they no longer share the real ~/.hermes/memory.db; initSQLite serializes through one connection and sets busy_timeout/WAL pragmas; GraphStore.Query no longer issues nested queries while result rows are open; GraphStore gained Close()
+- fork Go delta from prior read-only cycles compiled and verified end to end: go vet, go test (25 packages), go build, and -race on scheduler/memory all pass
+
+### changed
+- roadmap.md / todo.md phase-2 checkboxes ticked where passing tests prove the item (agent loop, memory store, MCP server, scheduler)
+
 ## 1.0.0-build.2 (2026-06-14)
 
 ### added
