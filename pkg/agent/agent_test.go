@@ -254,6 +254,21 @@ func TestGetEnvDefaultIntStrictParsing(t *testing.T) {
 	}
 }
 
+func TestDefaultConfigHonoursModelProviderEnv(t *testing.T) {
+	t.Setenv("HERMES_MODEL", "")
+	t.Setenv("HERMES_PROVIDER", "")
+	cfg := DefaultConfig()
+	if cfg.Model != "free-llm" || cfg.Provider != "local-llm" {
+		t.Fatalf("defaults = %q/%q, want free-llm/local-llm", cfg.Model, cfg.Provider)
+	}
+	t.Setenv("HERMES_MODEL", "gpt-test")
+	t.Setenv("HERMES_PROVIDER", "openai-test")
+	cfg = DefaultConfig()
+	if cfg.Model != "gpt-test" || cfg.Provider != "openai-test" {
+		t.Fatalf("env override = %q/%q, want gpt-test/openai-test", cfg.Model, cfg.Provider)
+	}
+}
+
 func TestRunConversationZeroIterationsReturnsError(t *testing.T) {
 	a := New(Config{MaxIterations: 0})
 	got, err := a.runConversation(context.Background(), "hello")
