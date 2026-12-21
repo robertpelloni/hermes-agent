@@ -1,3 +1,37 @@
+# handoff — session 2026-12-21 (autonomous loop, cycle 8 — MASTER DIRECTIVE /loop 29m)
+
+## verified this cycle
+- Loop re-armed in this session: cron `445bf7c5` (`*/29 * * * *`, permanent). Prior sessions' jobs do not persist; each new session must re-arm.
+- Fetch done properly (`git fetch origin` + `git fetch upstream` separately). After fetch: `main` = 0/0 vs `origin/main`; 112 ahead / 77,905 behind `upstream/main` (grew 51 since cycle 7). No auto-merge (OWNER-DECISIONS #2).
+- Go gates green: `go vet ./pkg/... ./cmd/... ./internal/...` exit 0; `go test ./pkg/... ./cmd/... ./internal/...` exit 0 (25 ok + 1 no-test-files); `go build ./cmd/hermes` to TEMP exit 0 (17.6 MB). Host Go 1.27.5, Node v24.23.0 (web gate still blocked, needs >=26).
+- Edge CDP `:9222` verified live (38 targets). The single Muse tab was read read-only via CDP twice and is still a Muse Reader page for another project — no hermes-agent Muse thread; consensus + Muse.ai sweep remain blocked. Nothing posted, closed, or reset. Dashboard `:9120` down (connection refused); dual-agent QA still prepared-not-executed.
+- Shipped (this commit): pkg/repomap full-tree stall fixed. Root cause: Generate opened every candidate file (up to 2 MiB each) only to count lines, although ranking never uses the count; it also walked cache dirs and read binaries. Now it prunes cache/binary paths, opens nothing during the walk unless ident ranking needs bytes, and counts lines only for files kept after the MaxFiles cut. Evidence: new tests failed before (`Generate included cache/binary files: archive.zip, data.db, .pytest_cache/junk.py`) and pass after; full tree 29,956 files in 3.7s warm (was 2m24s after a first pruning pass, never finished before any fix) with identical top-10/lines; bounded `pkg/` 167 ms. Foundation smoke (TEMP binary, killed by PID after output): catalog 32 tools / 6 harnesses, routing 8 rows, Repo Map top-10 printed live (previously missing within 8s), plan reached.
+- This commit is staged by name (repomap code+tests, changelog, handoff, todo, roadmap) with the exact version from version.md (2.0.0-build.2). The 4 web parity files remain uncommitted — the Node-26 check still cannot run on this host.
+- Roadmap reviewed: no milestone change this cycle (repomap sits under the already-ticked parity/repo-map work); todo repomap item ticked with the measured result.
+
+## needs Robert (unchanged)
+- Desktop Simple/Advanced ruling (P1) and web EnvPage toggle ruling (P1) — see cycle-2 entry below.
+- Open a hermes-agent thread on Muse.ai (or authorise creating one) to unblock multi-model consensus.
+- Start the dashboard (`.\hermes-desktop.exe --dashboard`) or authorise the launch to unblock the CDP route crawl.
+- Upstream sync cadence (112 ahead / 77,905 behind and growing).
+
+---
+# handoff — session 2026-12-21 (autonomous loop, cycle 7 — MASTER DIRECTIVE /loop 29m)
+
+## verified this cycle
+- Loop re-armed in this session: cron `942ab392` (`*/29 * * * *`, permanent). Prior sessions' jobs do not persist; each new session must re-arm.
+- Fetch done properly (`git fetch origin` + `git fetch upstream` separately; the combined form errors on the second name). After fetch: `main` = 0/0 vs `origin/main` @ `7d27455`; 112 ahead / 77,838 behind `upstream/main` (grew 104 since last cycle). No auto-merge (OWNER-DECISIONS #2).
+- Go gates green this cycle: `go vet ./pkg/... ./cmd/... ./internal/...` exit 0; `go test ./pkg/... ./cmd/... ./internal/...` exit 0 (25 ok + 1 no-test-files, mostly cached); `go build ./cmd/hermes` to TEMP exit 0. Host Go 1.27.5, Node v24.23.0 (web gate still blocked, needs >=26).
+- Edge CDP `:9222` verified live (Edge 159, 37 targets, two independent probes agree). The single Muse tab is still the other project's page — no hermes-agent Muse thread; consensus + Muse.ai sweep remain blocked. Dashboard `:9120` down (connection refused); dual-agent QA still prepared-not-executed.
+- Foundation smoke (TEMP binary, killed after 8s): tool parity catalog verified (32 tools / 6 harnesses), provider routing verified (8 rows). Repo map header reached but file list did not print within 8s — repomap slow at this tree size (P2, needs bounded run). Foundation then falls through to the MCP/gateway daemon wait (Ctrl+C to stop).
+- The 4 uncommitted web parity files (`web/README.md`, `FilesPage`, `PairingPage`, `SessionsPage`) remain uncommitted — Node-26 check still cannot run on this host. This cycle's commit is docs-only (TODO/ROADMAP/HANDOFF), staged by name so the web files are excluded.
+
+## needs Robert (unchanged)
+- Desktop Simple/Advanced ruling (P1) and web EnvPage toggle ruling (P1) — see cycle-2 entry below.
+- Open a hermes-agent thread on Muse.ai (or authorise creating one) to unblock multi-model consensus.
+- Start the dashboard (`.\hermes-desktop.exe --dashboard`) or authorise the launch to unblock the CDP route crawl.
+
+---
 # handoff — session 2026-12-21 (autonomous loop, cycle 2 — MASTER DIRECTIVE /loop 29m)
 
 ## verified this cycle

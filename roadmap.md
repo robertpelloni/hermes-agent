@@ -12,8 +12,8 @@
 ## phase 2: go subsystem expansion (next)
 - [x] agent loop: implement full conversation handling in go
 - [x] memory store: persistent sqlite or file-based memory
-- [ ] skill loader: discover and load .py skills from skills/
-- [ ] gateway: implement telegram/discord cli platforms
+- [x] skill loader: discover and load SKILL.md skills from skills/ (SKILL.md frontmatter, not .py — format verified 2026-12-21; wired into the agent loop, cycle 6)
+- [ ] gateway: implement telegram/discord cli platforms (CLI platform done 2026-12-21 cycle 4: stdin/stdout loop, /quit ends session; telegram/discord still open)
 - [x] mcp server: full model context protocol implementation
 - [x] scheduler: cron-like job execution
 

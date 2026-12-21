@@ -1,5 +1,10 @@
 # changelog
 
+## 2.0.0-build.2 (2026-12-21)
+
+### fixed
+- pkg/repomap full-tree stall: Generate opened every candidate file (up to 2 MiB each) only to count lines, although ranking never uses the count, so foundation mode never printed its repo map list on this tree. It now prunes cache/binary paths, opens nothing during the walk unless ident ranking needs the bytes, and counts lines only for files kept after the MaxFiles cut. Full tree (29,956 files) maps in 3.7s warm with identical top-10 output; new tests cover cache/binary exclusion and ident ranking.
+
 ## 2.0.0-build.2 (2026-12-20)
 
 ### fixed

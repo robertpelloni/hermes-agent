@@ -1,10 +1,10 @@
 # todo
 
 ## immediate (next session)
-- [ ] test foundation mode: START.BAT foundation
-- [ ] verify tool parity catalog shows all harnesses
-- [ ] verify provider routing selects correct providers
-- [ ] verify repo map generation works on project
+- [x] test foundation mode: START.BAT foundation (2026-12-21 cycle 7: binary built to TEMP, `--foundation` printed catalog + routing; process then falls through to the MCP/gateway daemon wait, so it needs Ctrl+C — same fallthrough as dashboard/gateway modes)
+- [x] verify tool parity catalog shows all harnesses (32 tools across 6 harnesses: aider, claude-code, codex, hermes, pi, warp — verified live 2026-12-21)
+- [x] verify provider routing selects correct providers (routing table printed live: anthropic/openai/google/openrouter rows — verified 2026-12-21)
+- [x] verify repo map generation works on project (fixed 2026-12-21 cycle 8: Generate no longer opens every file to count lines — full tree 29,956 files in 3.7s warm with identical top-10; foundation smoke prints the top-10 list live)
 - [ ] test go desktop binary on clean windows install
 - [ ] verify browser opens to correct dashboard url
 - [ ] verify clean shutdown terminates both go binary and python subprocess

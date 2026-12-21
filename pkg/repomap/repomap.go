@@ -1,7 +1,9 @@
 package repomap
 
 import (
+	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -11,18 +13,18 @@ import (
 
 // Options controls repo map generation.
 type Options struct {
-	BaseDir        string
-	MaxFiles       int
-	IncludeTests   bool
-	MentionedFiles []string
+	BaseDir         string
+	MaxFiles        int
+	IncludeTests    bool
+	MentionedFiles  []string
 	MentionedIdents []string
 }
 
 // Result contains the generated repo map and metadata.
 type Result struct {
-	Map      string            `json:"map"`
-	Files    []RankedFile      `json:"files"`
-	Stats    Stats             `json:"stats"`
+	Map          string         `json:"map"`
+	Files        []RankedFile   `json:"files"`
+	Stats        Stats          `json:"stats"`
 	RankedIdents map[string]int `json:"rankedIdents,omitempty"`
 }
 
@@ -47,12 +49,31 @@ type Stats struct {
 const MaxFileBytes = 2 << 20 // 2 MiB
 
 // DefaultIgnoredPatterns lists files/dirs commonly excluded from repo maps.
+// Cache dirs are pruned at walk time: on a large tree, reading every
+// cached/generated file just to rank the top few dominated the cost and
+// stalled callers (foundation mode never printed its file list).
 var DefaultIgnoredPatterns = map[string]bool{
 	".git": true, "node_modules": true, ".venv": true, "venv": true,
 	"__pycache__": true, ".next": true, "dist": true, "build": true,
 	".pnpm": true, ".npm": true, "target": true, "vendor": true,
 	".hermes": true, ".pi": true, ".jules": true, ".tormentnexus": true,
+	".pytest_cache": true, ".pytest-cache": true, ".ruff_cache": true,
+	".mypy_cache": true, ".cache": true, ".turbo": true, ".vite": true,
+	"coverage": true, ".nyc_output": true,
 	"uv.lock": true, "pnpm-lock.yaml": true, "package-lock.json": true,
+}
+
+// binaryExts are extensions whose bytes are never source text; reading
+// them (up to MaxFileBytes each) wasted the walk without changing ranks.
+var binaryExts = map[string]bool{
+	".exe": true, ".dll": true, ".so": true, ".dylib": true,
+	".jpg": true, ".jpeg": true, ".png": true, ".gif": true, ".ico": true,
+	".woff": true, ".woff2": true, ".ttf": true, ".eot": true,
+	".pdf": true, ".zip": true, ".gz": true, ".tar": true, ".7z": true,
+	".mp3": true, ".wav": true, ".mp4": true, ".mov": true,
+	".db": true, ".sqlite": true, ".sqlite3": true, ".bin": true,
+	".dat": true, ".pyc": true, ".pyo": true, ".class": true,
+	".jar": true, ".wasm": true, ".map": true,
 }
 
 // Generate creates a ranked repo map for context condensation.
@@ -82,7 +103,7 @@ func Generate(opts Options) (*Result, error) {
 	stats := Stats{}
 	rankedIdents := make(map[string]int)
 
-	walkFn := func(path string, info os.FileInfo, err error) error {
+	walkFn := func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			// A failure at the root (for example a missing base
 			// directory) must surface: returning nil here made Walk
@@ -93,8 +114,8 @@ func Generate(opts Options) (*Result, error) {
 			}
 			return nil
 		}
-		if info.IsDir() {
-			if DefaultIgnoredPatterns[info.Name()] {
+		if d.IsDir() {
+			if DefaultIgnoredPatterns[d.Name()] {
 				return filepath.SkipDir
 			}
 			return nil
@@ -106,7 +127,7 @@ func Generate(opts Options) (*Result, error) {
 		// (uv.lock, pnpm-lock.yaml, package-lock.json), but it was
 		// only consulted for directories above, so lockfiles were
 		// read, ranked, and spent the MaxFiles budget.
-		if DefaultIgnoredPatterns[info.Name()] {
+		if DefaultIgnoredPatterns[d.Name()] {
 			stats.Skipped++
 			return nil
 		}
@@ -125,49 +146,44 @@ func Generate(opts Options) (*Result, error) {
 			return nil
 		}
 
-		// Skip certain extensions by default
-		ext := strings.ToLower(filepath.Ext(path))
-		if ext == ".exe" || ext == ".dll" || ext == ".so" || ext == ".dylib" ||
-			ext == ".jpg" || ext == ".png" || ext == ".gif" || ext == ".ico" ||
-			ext == ".woff2" || ext == ".ttf" || ext == ".eot" {
+		if binaryExts[strings.ToLower(filepath.Ext(path))] {
 			stats.Skipped++
 			return nil
 		}
 
-		if info.Size() > MaxFileBytes {
+		info, err := d.Info()
+		if err != nil || info.Size() > MaxFileBytes {
 			stats.Skipped++
 			return nil
 		}
 
-		// Count lines
-		content, err := os.ReadFile(path)
-		if err != nil {
-			stats.Skipped++
-			return nil
-		}
-		lineCount := 0
-		for _, b := range content {
-			if b == '\n' {
-				lineCount++
+		// Rank never uses the line count (calculateRank keys on
+		// path, mentions, and idents only), so do not open files
+		// during the walk at all unless ident ranking needs the
+		// bytes. Lines are counted afterwards for the kept files
+		// only; opening every candidate dominated the walk and
+		// stalled full-tree maps for minutes.
+		var content []byte
+		if len(identSet) > 0 {
+			var err error
+			content, err = os.ReadFile(path)
+			if err != nil {
+				stats.Skipped++
+				return nil
 			}
 		}
-		if lineCount == 0 {
-			lineCount = 1
-		}
 
-		// Calculate rank based on mentions and path depth
-		rank := calculateRank(relPath, lineCount, mentionSet, identSet, content)
+		rank := calculateRank(relPath, 0, mentionSet, identSet, content)
 
 		files = append(files, RankedFile{
-			Path:  relPath,
-			Rank:  rank,
-			Lines: lineCount,
+			Path:   relPath,
+			Rank:   rank,
 			Reason: rankReason(rank, mentionSet, relPath),
 		})
 		return nil
 	}
 
-	if err := filepath.Walk(baseDir, walkFn); err != nil {
+	if err := filepath.WalkDir(baseDir, walkFn); err != nil {
 		return nil, fmt.Errorf("walking base dir: %w", err)
 	}
 
@@ -182,6 +198,15 @@ func Generate(opts Options) (*Result, error) {
 	// Apply max files limit
 	if len(files) > opts.MaxFiles {
 		files = files[:opts.MaxFiles]
+	}
+
+	// Count lines only for the files that survived the cut.
+	for i := range files {
+		if n, err := countLines(filepath.Join(baseDir, files[i].Path)); err == nil {
+			files[i].Lines = n
+		} else {
+			files[i].Lines = 1
+		}
 	}
 
 	stats.Included = len(files)
@@ -209,6 +234,37 @@ func Generate(opts Options) (*Result, error) {
 		Stats:        stats,
 		RankedIdents: rankedIdents,
 	}, nil
+}
+
+// countLines counts newline bytes without loading the whole file;
+// an empty (or newline-free) file still reports 1, matching the
+// previous ReadFile-based count.
+func countLines(path string) (int, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	r := bufio.NewReaderSize(f, 32*1024)
+	count := 0
+	for {
+		chunk, err := r.ReadBytes('\n')
+		for _, b := range chunk {
+			if b == '\n' {
+				count++
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return 0, err
+		}
+	}
+	if count == 0 {
+		count = 1
+	}
+	return count, nil
 }
 
 // isTestFile reports whether relPath looks like a test file, by

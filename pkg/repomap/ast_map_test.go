@@ -97,12 +97,12 @@ func TestGenerateASTMapSkipsEscapingPath(t *testing.T) {
 func TestGenerateExcludesTestsByDefault(t *testing.T) {
 	dir := t.TempDir()
 	files := map[string]string{
-		"main.go":        "package main\n",
-		"main_test.go":   "package main\n",
-		"test_util.py":   "x = 1\n",
-		"util_test.py":   "x = 1\n",
-		"app.test.ts":    "export {}\n",
-		"app.spec.ts":    "export {}\n",
+		"main.go":         "package main\n",
+		"main_test.go":    "package main\n",
+		"test_util.py":    "x = 1\n",
+		"util_test.py":    "x = 1\n",
+		"app.test.ts":     "export {}\n",
+		"app.spec.ts":     "export {}\n",
 		"tests/helper.go": "package tests\n",
 	}
 	for name, content := range files {
@@ -182,6 +182,55 @@ func TestIsTestFile(t *testing.T) {
 		if isTestFile(p) {
 			t.Errorf("isTestFile(%q) = true, want false", p)
 		}
+	}
+}
+
+func TestGenerateSkipsCacheDirsAndBinaryFiles(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"main.go":               "package main\n",
+		".ruff_cache/junk.py":   "x = 1\n",
+		".pytest_cache/junk.py": "x = 1\n",
+		"data.db":               "not source\n",
+		"archive.zip":           "not source\n",
+	}
+	for name, content := range files {
+		full := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := Generate(Options{BaseDir: dir, MaxFiles: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Files) != 1 || res.Files[0].Path != "main.go" {
+		t.Fatalf("Generate included cache/binary files: %+v", res.Files)
+	}
+	for _, name := range []string{"junk.py", "data.db", "archive.zip"} {
+		if strings.Contains(res.Map, name) {
+			t.Fatalf("repo map contains skipped file %q: %s", name, res.Map)
+		}
+	}
+}
+
+func TestGenerateIdentMatchStillRanks(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("package a\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "b.go"), []byte("package b\n// needlefunc lives here\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Generate(Options{BaseDir: dir, MaxFiles: 20, MentionedIdents: []string{"needlefunc"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Files) != 2 || res.Files[0].Path != "b.go" {
+		t.Fatalf("ident match did not rank first: %+v", res.Files)
 	}
 }
 
