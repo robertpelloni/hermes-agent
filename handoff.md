@@ -18,6 +18,10 @@
 - `pkg/skill` is in-memory only — no filesystem discovery, and nothing references it from `pkg/agent`/`cmd`. `skills/` is SKILL.md-frontmatter format, so todo.md's "discovers .py files" wording is stale; the real gap is SKILL.md discovery.
 - `pkg/agent` `DefaultConfig` hardcodes model/provider; `HERMES_MODEL`/`HERMES_PROVIDER` are never read in Go. `HERMES_PORT` is done (`cmd/hermes/main.go:243`).
 
+## cycle 4 shipped (verified)
+- Push confirmed landed: `origin/main` = `35fccde` (read back via `git ls-remote`; one duplicate push attempt was rejected by the remote because the first had already landed — no work lost).
+- `pkg/gateway`: `CLIPlatform` now reads one message per line from stdin, dispatches to the agent, writes responses to stdout; `/quit`/`/exit` ends the session; loop runs behind `Start`'s existing contract. Tests cover roundtrip, quit, handler-error recovery, and the no-handler ready path. Next: wire skill discovery into the agent loop.
+
 ## cycle 3 shipped (verified)
 - `pkg/skill`: `Discover(dir)` + `(*Repository).LoadDir` load SKILL.md frontmatter (name/description, dir-name fallback) — `go vet` + `go test ./pkg/skill ./pkg/agent` green; live probe against the real `skills/` tree found all 45 skills in 0.13s (probe file deleted after use).
 - `pkg/agent`: `DefaultConfig` honours `HERMES_MODEL`/`HERMES_PROVIDER` (defaults unchanged). TODO boxes ticked for both items.

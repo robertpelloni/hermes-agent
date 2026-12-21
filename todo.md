@@ -17,7 +17,7 @@
 - [x] test go test ./pkg/... ./cmd/... passes
 
 ## medium-term
-- [ ] implement gateway cli platform (pkg/gateway/gateway.go) - read from stdin, write to stdout
+- [x] implement gateway cli platform (pkg/gateway/gateway.go) - read from stdin, write to stdout (CLIPlatform loop, /quit ends session, 2026-12-21)
 - [x] implement mcp server with basic tool registration (pkg/mcp/mcp.go)
 - [x] implement scheduler with cron expression parsing (pkg/scheduler/scheduler.go)
 - [x] add environment variable config: HERMES_MODEL, HERMES_PROVIDER, HERMES_PORT (PORT in cmd/hermes; MODEL/PROVIDER in pkg/agent DefaultConfig, 2026-12-21)
