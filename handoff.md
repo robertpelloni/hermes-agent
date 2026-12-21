@@ -1,3 +1,19 @@
+# handoff — session 2026-12-21 (autonomous loop, cycles 9-10 — MASTER DIRECTIVE /loop 29m)
+
+## verified this cycle
+- Push finally landed (foreground, read back in the same call): `origin/main` = `46b5a4e217d` = local HEAD, 0/0. The cycle-8 background push had died with its turn; a duplicate second push was rejected by the remote as already-up-to-date — no work lost. Lesson re-confirmed: pushes must complete inside a live call.
+- Go gates green across both cycles: `go vet ./pkg/... ./cmd/... ./internal/...` exit 0; full `go test ./pkg/... ./cmd/... ./internal/...` all ok (25 packages + 1 no-test-files, cached); fresh `-count=1` slices pass for `pkg/repomap` (15.6s), `pkg/agent` (4.5s), `pkg/skill`, `pkg/gateway`. Host Go 1.27.5, Node v24.23.0 (web gate still blocked, needs >=26).
+- Edge CDP `:9222` live (39 targets). The single Muse tab (`https://muse.ai/`) is still not a verified hermes-agent thread — nothing posted, closed, or reset; multi-model consensus + Muse.ai sweep remain blocked. Dashboard `:9120` down (connection refused); dual-agent QA still prepared-not-executed.
+- The 4 web parity files (`web/README.md`, `FilesPage`, `PairingPage`, `SessionsPage`) remain uncommitted — the Node-26 check still cannot run on this host. P1 rulings (desktop Simple/Advanced store, web EnvPage show-all toggle) re-verified by reading as display-only with show-all defaults; both still await Robert.
+- No new Tier-1 code this cycle: every remaining `todo.md` immediate item needs a live desktop binary/dashboard walk (Robert-gated launch) or the Node-26 host. Docs-only commit follows, staged by name.
+
+## needs Robert (unchanged)
+- Desktop Simple/Advanced ruling (P1) and web EnvPage toggle ruling (P1) — see cycle-2 entry below.
+- Open a hermes-agent thread on Muse.ai (or authorise creating one) to unblock multi-model consensus.
+- Start the dashboard (`.\hermes-desktop.exe --dashboard`) or authorise the launch to unblock the CDP route crawl.
+- Upstream sync cadence (112+ ahead / ~77.9k behind and growing).
+
+---
 # handoff — session 2026-12-21 (autonomous loop, cycle 8 — MASTER DIRECTIVE /loop 29m)
 
 ## verified this cycle

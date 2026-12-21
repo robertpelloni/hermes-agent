@@ -1,5 +1,15 @@
 # changelog
 
+## 2.0.0-build.2 (2026-12-21, cycles 9-10)
+
+### verified
+- stranded cycle-8 commit `46b5a4e` pushed and read back: `origin/main` = local HEAD, 0/0 (the earlier background push died with its turn; duplicate push rejected as already-up-to-date, no work lost)
+- Go gates re-verified: `go vet` exit 0, full `go test ./pkg/... ./cmd/... ./internal/...` all ok, fresh `-count=1` slices green for repomap/agent/skill/gateway
+
+### blocked (unchanged)
+- 4 web parity files uncommitted: host Node v24.23.0, repo needs >=26
+- dual-agent QA + multi-model consensus: dashboard `:9120` down, no verified hermes-agent Muse.ai thread
+
 ## 2.0.0-build.2 (2026-12-21)
 
 ### fixed
