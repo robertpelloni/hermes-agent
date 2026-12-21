@@ -13,14 +13,14 @@
 ## near-term (this week)
 - [x] implement agent loop (pkg/agent/agent.go) - basic conversation handling
 - [x] implement memory store with sqlite persistence (pkg/memory/memory.go)
-- [ ] add basic skill loader that discovers .py files in skills/
+- [x] add basic skill loader that discovers skills in skills/ (SKILL.md frontmatter, not .py — format verified 2026-12-21; pkg/skill Discover/LoadDir + tests, live probe: 45 skills)
 - [x] test go test ./pkg/... ./cmd/... passes
 
 ## medium-term
 - [ ] implement gateway cli platform (pkg/gateway/gateway.go) - read from stdin, write to stdout
 - [x] implement mcp server with basic tool registration (pkg/mcp/mcp.go)
 - [x] implement scheduler with cron expression parsing (pkg/scheduler/scheduler.go)
-- [ ] add environment variable config: HERMES_MODEL, HERMES_PROVIDER, HERMES_PORT
+- [x] add environment variable config: HERMES_MODEL, HERMES_PROVIDER, HERMES_PORT (PORT in cmd/hermes; MODEL/PROVIDER in pkg/agent DefaultConfig, 2026-12-21)
 - [ ] integrate pi-ai multi-provider API from pi-mono
 - [ ] integrate pi-agent-core event streaming from pi-mono
 

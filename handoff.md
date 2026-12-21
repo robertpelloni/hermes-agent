@@ -1,3 +1,29 @@
+# handoff — session 2026-12-21 (autonomous loop, cycle 2 — MASTER DIRECTIVE /loop 29m)
+
+## verified this cycle
+- Loop re-armed in this session: cron `bae28e17` (`*/29 * * * *`, permanent). This session's cron store started empty — the prior session's `4ee59828`/`d75c9a47` jobs do not persist across sessions; each new session must re-arm.
+- Shell works via escalated calls only; the default sandbox still fails (`windows_elevated setup_required`). All shell evidence below is from escalated runs.
+- Git after fetch: `main` = 1 ahead / 0 behind `origin/main`; 106 ahead / 77,734 behind `upstream/main`. No auto-merge (Robert's cadence call, OWNER-DECISIONS #2). No submodules — `.gitmodules` absent, `git submodule status` empty. Local branches: `main`, `backup/pre-refresh-20261206`, `refresh/20261206` only.
+- **Doc regression found and repaired:** the working tree's 8 governance docs had been overwritten by a later file-tools-only session with stale short versions (`version.md` read `0.0.0-dev`). Restored from HEAD (`2.0.0-build.2`); the regressed copies are preserved at `tmp-loop/doc-regression-backup-2026-12-21/` — nothing was dropped. Do not commit the short versions if they reappear.
+- Web parity fixes sit uncommitted (4 files: `web/README.md`, `FilesPage`, `PairingPage`, `SessionsPage` — disabled-button `title` hints). **Unverified:** host Node is 24.23.0, repo requires >=26 (`.nvmrc`), so pnpm refused with `ERR_PNPM_UNSUPPORTED_ENGINE`. No commit/push until a Node-26 check passes (autonomy ladder).
+- Edge CDP `:9222` live (verified). The only Muse tab (`https://muse.ai/`) was read via CDP (read-only evaluate, nothing posted/closed/reset): it is a Muse Reader page holding a different project's conversation — **no hermes-agent Muse thread exists**. Multi-model consensus + Muse.ai browser sweep stay blocked until Robert opens a hermes-agent thread there or authorizes creating one. All other tabs belong to other projects.
+- Baseline `scripts/run-baseline-check.ps1` (first run, harvested this cycle): git steps PASS; **Go suite PASS**; drift WARN (expected); `hermes --version` FAIL — pinned uv 0.13.5 sha256 mismatch (got `fa49c7b9…`, pinned `a38b8d19…`), so PM env setup is blocked on this host — do not bump the pin without verifying the new artifact out-of-band (supply-chain discipline). `just check`/`just test` FAIL on Windows (`/usr/bin/env: 'bash\r'` CRLF shebang, exit 127) — the script's SUMMARY falsely read them PASS because `Step` trusted `$?` after an if-block; fixed this cycle to check `$LASTEXITCODE`. Trust detail output over the old summary.
+
+## needs Robert (decisions, not blockers I may route around)
+- **P1 — Desktop Simple/Advanced mode system.** `apps/desktop/src/store/interface-mode.ts` is a blanket Simple/Advanced mode system (default = Advanced/show-all; Simple rests instrumentation panes/rows; capabilities still answer ⌘K). Dec 18 FINAL allows splits only case-by-case by your ruling; no ruling is on record. Keep, or rule it an approved exception? Not dismantled — it is woven through desktop tests.
+- **P1 — Web EnvPage Hide/Show Advanced toggle** (`web/src/pages/EnvPage.tsx:616,926`; defaults to show-all). Same ruling class, much smaller. Confirm exception or I remove the hide toggle (surface stays show-all either way).
+- Upstream sync cadence, `go/` second module, multi-language bases, `~/.hermes/memory.db` test-row cleanup — unchanged, see OWNER-DECISIONS.md.
+
+## Tier-1 gaps re-verified by reading code this cycle
+- `pkg/skill` is in-memory only — no filesystem discovery, and nothing references it from `pkg/agent`/`cmd`. `skills/` is SKILL.md-frontmatter format, so todo.md's "discovers .py files" wording is stale; the real gap is SKILL.md discovery.
+- `pkg/agent` `DefaultConfig` hardcodes model/provider; `HERMES_MODEL`/`HERMES_PROVIDER` are never read in Go. `HERMES_PORT` is done (`cmd/hermes/main.go:243`).
+
+## cycle 3 shipped (verified)
+- `pkg/skill`: `Discover(dir)` + `(*Repository).LoadDir` load SKILL.md frontmatter (name/description, dir-name fallback) — `go vet` + `go test ./pkg/skill ./pkg/agent` green; live probe against the real `skills/` tree found all 45 skills in 0.13s (probe file deleted after use).
+- `pkg/agent`: `DefaultConfig` honours `HERMES_MODEL`/`HERMES_PROVIDER` (defaults unchanged). TODO boxes ticked for both items.
+- Still open from that list: gateway CLI platform (`pkg/gateway`, stdin/stdout), and wiring skill discovery into the agent loop (loader exists, no consumer yet).
+
+---
 # handoff — session 2026-12-21 (autonomous loop, cycle 1)
 
 ## verified this cycle

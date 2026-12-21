@@ -100,11 +100,13 @@ if (-not $SkipSmoke) {
 }
 
 Step 'repo gate: just check' {
-    if (Get-Command just -ErrorAction SilentlyContinue) { just check }
+    # Check $LASTEXITCODE explicitly: `$?` after an if-block reports the
+    # block, not the recipe, which made failed recipes read PASS.
+    if (Get-Command just -ErrorAction SilentlyContinue) { just check; if ($LASTEXITCODE -ne 0) { throw "just check failed (exit $LASTEXITCODE)" } }
     else { Skip-Step 'just not on PATH; run just check manually (canonical gate, Justfile:39-40)' }
 }
 Step 'repo gate: just test tests/agent/' {
-    if (Get-Command just -ErrorAction SilentlyContinue) { just test tests/agent/ }
+    if (Get-Command just -ErrorAction SilentlyContinue) { just test tests/agent/; if ($LASTEXITCODE -ne 0) { throw "just test failed (exit $LASTEXITCODE)" } }
     else { Skip-Step 'just not on PATH; run just test tests/agent/ manually (Justfile:99-100)' }
 }
 
