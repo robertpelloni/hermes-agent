@@ -1,6 +1,8 @@
 package tools
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -60,10 +62,14 @@ func TestBashHandlerBackgroundBadWorkdirReturnsError(t *testing.T) {
 }
 
 func TestBashHandlerBackgroundValidCommandStarts(t *testing.T) {
+	workdir := filepath.Join(t.TempDir(), "work")
+	if err := os.MkdirAll(workdir, 0o755); err != nil {
+		t.Fatalf("create workdir: %v", err)
+	}
 	out, err := bashHandler(map[string]any{
 		"command":    "echo hi",
 		"background": "true",
-		"workdir":    t.TempDir(),
+		"workdir":    workdir,
 	}, nil)
 	if err != nil {
 		t.Fatalf("bashHandler background valid command error: %v", err)
@@ -72,9 +78,19 @@ func TestBashHandlerBackgroundValidCommandStarts(t *testing.T) {
 	if !ok || result["status"] != "started" {
 		t.Fatalf("bashHandler background result = %#v, want status started", out)
 	}
-	// Let the background child exit and release the workdir so the
-	// TempDir cleanup can remove it on Windows.
-	time.Sleep(time.Second)
+	// Wait until the background child exits and releases the workdir
+	// (Windows cannot remove a running process's working directory),
+	// so the TempDir cleanup afterwards succeeds.
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		if err := os.RemoveAll(workdir); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("background child did not release workdir within 15s")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 func TestBashHandlerRejectsEmptyCommand(t *testing.T) {
