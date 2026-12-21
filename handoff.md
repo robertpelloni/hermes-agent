@@ -12,8 +12,9 @@ Tests in `pkg/memory` and `pkg/tools` set only `HOME`, which `os.UserHomeDir` ig
 - Local `main` is 6 docs-only commits behind `origin/main` (BUILDER-PROMPT.md, prompts.txt) — clean merge, then push.
 
 ## next steps
-1. Merge `origin/main`, re-run Go tests, push with version 2.0.0-build.2.
+1. Done same cycle: merged `origin/main` (b24d4fe), re-ran the full Go suite green on the merged tree, pushed — `origin/main` at e45861a (2.0.0-build.2 + background-test fix e45861a).
 2. Start dashboard on :9120, run the Edge CDP (:9222) route crawl; verify the Muse.ai thread is the hermes-agent thread before posting any consensus prompt (tab present this cycle, context unverified — nothing posted).
+3. Python gates still unverified on this host: `just check` fails on the bash-shebang CRLF (exit 127) and `python scripts/check` timed out in its ty-gate job after 900s under system Python 3.15 (repo requires <3.15, PM-managed env). First run once the PM env is active: `powershell -File scripts/run-baseline-check.ps1`.
 
 ---
 
