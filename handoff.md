@@ -1,3 +1,21 @@
+# handoff — session 2026-12-21 (autonomous loop, cycle 1)
+
+## verified this cycle
+- Go gates green on `main` @ 7f7da5d (even with `origin/main`, no tracked changes): `go vet ./pkg/... ./cmd/... ./internal/...` exit 0; `go test ./pkg/... ./cmd/... ./internal/...` exit 0 (25 packages ok, 1 no-test-files; `pkg/tools` alone took 390s — heaviest leg, watch it); `go build ./cmd/hermes` exit 0 (17.6 MB check binary written to TEMP, repo binary untouched). Version: `version.md` = 2.0.0-build.2.
+- Edge CDP `:9222` alive, but tabs are 2x "Emperor Musk Bot Command Center" (:5002) + about:blank — no Muse.ai thread, no Hermes tab. Nothing posted, nothing closed. Multi-model consensus remains blocked until a verified hermes-agent Muse.ai thread exists.
+- Dashboard `:9120` down (connection refused). Dual-agent QA still prepared-not-executed; harness `tmp-loop/qa-cdp-crawl.ps1` ready. Unblocks: Robert starts the dashboard or authorises the launch.
+- Priority tiers: T1 = Python agent core + Go launcher + web dashboard; T2 = 5-language ports (rust/csharp/java/typescript dirs present) + MCP/provider routing; T3 = tray/WASM/mobile spikes (baseline only).
+- 29m loop armed: cron `4ee59828` (`*/29 * * * *`), one verified cycle per fire, escalation rules baked in.
+- Miss noted: below-normal priority assignment raced process exit on the vet leg (ran at normal priority); test/build legs ran normally. No user tabs or processes touched.
+
+## still open (unchanged from 2026-12-20)
+- Real `~/.hermes/memory.db` test-row cleanup awaits Robert (irreversible).
+- Upstream drift 94 ahead / 77,516 behind — no auto-merge.
+- Python gates unverified on this host (PM env / `scripts/run-baseline-check.ps1`).
+- Open Tier-1 gaps: skill loader discovering `.py` files in `skills/`, gateway CLI platform, `HERMES_MODEL/PROVIDER/PORT` env config (see todo.md).
+
+---
+
 # handoff — session 2026-12-20 (autonomous loop)
 
 ## session summary
