@@ -1,3 +1,19 @@
+# handoff — session 2026-12-22 (autonomous loop, cycle 33 — MASTER DIRECTIVE /loop 29m)
+
+## verified this cycle
+- Loop re-armed: cron `5c04d4c4` (`*/29 * * * *`, permanent). Default sandbox still fails (`windows_elevated setup_required`); escalated shell ran everything below. Prism MCP unavailable this session.
+- Fetch: `main` 4 ahead / 0 behind `origin/main`; 119 ahead / 78,644 behind `upstream/main`. No auto-merge (OWNER-DECISIONS #2). `VERSION.md` = `2.0.0-build.2`; Go 1.27.5, Node v24.23.0.
+- **Push attempt FAILED at `line-endings (--base)` (root cause measured, fixed this cycle):** `.gitattributes` in the pushed range makes `check_line_endings.py` fail open to a full-index scan; `git ls-files --eol -z` over 29,980 files takes 234.3s here vs its 120s internal timeout, raised as an uncaught `TimeoutExpired` traceback. Fast guards passed in the same attempt (502.15s, inside the cycle-32 900s budget). Fix: `_GIT_TIMEOUT = 900` in `scripts/ci/check_line_endings.py`, scoped-diff timeout fails open, scan timeout returns exit 2, and the pre-push `line-endings` job now carries `timeout=900` in `scripts/pre_push.py`.
+- Verification: `tests/ci/test_check_line_endings.py` 5 passed (incl. new timeout test) via the pm test-environment pytest (`just test` itself fails in the WSL bash env: `dirname: command not found`, pre-existing); `check_line_endings.py --base origin/main` direct exit 0; `py_compile` OK. Core-docs secret scan: no matches. Edge CDP `:9222` live (HTTP 200).
+- Pending at this entry: commit of this fix + docs, re-push (no `--no-verify`), then `stash pop` (`stash@{0}` = 4 web parity files + untracked reports/`tmp-loop/`) with read-back. Web files remain blocked on Node ≥26.
+
+## needs Robert (unchanged)
+- Open the `hermes-agent main` side chat on Muse.ai manually once to unblock multi-model consensus + Muse.ai sweep.
+- Node 26 install (or approve) to unblock the web parity commit check (4 files stay stashed/uncommitted).
+- Desktop Simple/Advanced ruling (P1) and web EnvPage toggle ruling (P1) — defaults show everything.
+- Upstream sync cadence (119 ahead / 78,644 behind and growing).
+
+---
 # handoff — session 2026-12-22 (autonomous loop, cycle 32 — MASTER DIRECTIVE /loop 29m)
 
 ## verified this cycle

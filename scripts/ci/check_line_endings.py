@@ -26,14 +26,21 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 _BAD_INDEX = {"i/crlf", "i/mixed"}
+# A full-index ``git ls-files --eol`` over ~30k tracked files takes ~234s on a
+# Windows host (measured 2026-12-22); the old 120s cap timed out before any
+# verdict. 900s matches the other full-tree budgets in scripts/pre_push.py.
+_GIT_TIMEOUT = 900
 
 
 def _changed_paths(root: Path, base: str) -> set[str] | None:
     """Added/modified/renamed/type-changed paths since *base*, or None to fail open."""
-    proc = subprocess.run(
-        ["git", "diff", "--name-status", "-z", base, "HEAD"],
-        cwd=root, capture_output=True, stdin=subprocess.DEVNULL, timeout=120, check=False,
-    )
+    try:
+        proc = subprocess.run(
+            ["git", "diff", "--name-status", "-z", base, "HEAD"],
+            cwd=root, capture_output=True, stdin=subprocess.DEVNULL, timeout=_GIT_TIMEOUT, check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return None
     if proc.returncode != 0:
         return None
     parts = [p.decode("utf-8", errors="surrogateescape") for p in proc.stdout.split(b"\0")]
@@ -71,8 +78,11 @@ def offenders(root: Path, base: str | None = None) -> list[str]:
     cmd = ["git", "ls-files", "--eol", "-z"]
     if changed is not None and len(changed) <= 500:
         cmd.extend(["--", *(f":(literal){path}" for path in sorted(changed))])
-    proc = subprocess.run(cmd, cwd=root, capture_output=True,
-                          stdin=subprocess.DEVNULL, timeout=120, check=False)
+    try:
+        proc = subprocess.run(cmd, cwd=root, capture_output=True,
+                              stdin=subprocess.DEVNULL, timeout=_GIT_TIMEOUT, check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"git ls-files --eol timed out after {_GIT_TIMEOUT}s") from exc
     if proc.returncode != 0:
         raise RuntimeError(proc.stderr.decode("utf-8", errors="replace").strip())
     found = []

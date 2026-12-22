@@ -498,7 +498,9 @@ def _plan_scoped_guard_jobs(
         le_argv = [sys.executable, str(line_endings_script), "--root", str(repo)]
         if base != _EMPTY_TREE:
             le_argv.extend(["--base", base])
-        jobs.append(CheckJob("line-endings (--base)", tuple(le_argv), repo))
+        # --base fails open to a full-index scan when .gitattributes moved, and
+        # that scan takes ~234s on Windows, so it needs the full-tree budget.
+        jobs.append(CheckJob("line-endings (--base)", tuple(le_argv), repo, timeout=900))
 
     # Check every changed existing file (extensionless scripts, embedded payloads, etc.) via
     # check_bash_shebangs.py's own rules instead of narrowing to .sh/.bash filenames.

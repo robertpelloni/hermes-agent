@@ -97,6 +97,17 @@ def test_base_ignores_preexisting_crlf_and_catches_new_crlf(tmp_path, capsys):
     assert "sub/kept.txt" in capsys.readouterr().out
 
 
+def test_git_timeout_reports_exit_2_not_a_traceback(tmp_path, capsys, monkeypatch):
+    repo = _repo(tmp_path)
+
+    def _times_out(cmd, **kwargs):
+        raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout", 0))
+
+    monkeypatch.setattr(cle.subprocess, "run", _times_out)
+    assert cle.main(["--root", str(repo)]) == 2
+    assert "timed out" in capsys.readouterr().out
+
+
 def test_base_fails_open_when_gitattributes_is_renamed_away(tmp_path, capsys):
     repo = _repo(tmp_path)
     (repo / "sub").mkdir()

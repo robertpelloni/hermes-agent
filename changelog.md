@@ -1,5 +1,15 @@
 # changelog
 
+## 2.0.0-build.2 (2026-12-22, cycle 33)
+
+### fixed
+- Push attempt after cycle 32 failed in the `line-endings (--base)` pre-push job: when the pushed range touches `.gitattributes`, `check_line_endings.py` fails open to a full-index `git ls-files --eol` scan, which takes 234.3s over 29,980 tracked files on this Windows host (measured directly, exit 0) and died at its internal 120s timeout as an uncaught `TimeoutExpired` traceback. The git timeout in `scripts/ci/check_line_endings.py` is now 900s (matching the other full-tree budgets), timeouts in the scoped diff also fail open, a timed-out scan reports exit 2 instead of a traceback, and the `line-endings` job in `scripts/pre_push.py` carries `timeout=900`. The fast-guards job from cycle 32 passed in that same attempt (502.15s).
+
+### verified
+- `tests/ci/test_check_line_endings.py`: 5 passed (new timeout-reports-exit-2 test included)
+- `check_line_endings.py --base origin/main` direct run: exit 0, no CRLF offenders; `py_compile` OK for both edited scripts
+- Fetch: `main` 4 ahead / 0 behind `origin/main`; 119 ahead / 78,644 behind `upstream/main` (no merge, OWNER-DECISIONS #2)
+
 ## 2.0.0-build.2 (2026-12-22, cycle 32)
 
 ### fixed
