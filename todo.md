@@ -10,7 +10,7 @@
 - [ ] verify browser opens to correct dashboard url
 - [ ] verify clean shutdown terminates both go binary and python subprocess
 - [ ] verify dashboard detection skips re-spawn when already running
-- [ ] fix Windows lefthook failure (re-root-caused 2026-12-22 cycle 29: lefthook --verbose shows it runs `"C:\Program Files\Git\bin\sh.exe" -c "sh "$(env -u GIT_DIR …)/scripts/hook-just" …"` — the template's inner double quotes terminate lefthook's own `sh -c "..."` string, so `env -u` lands outside and the job dies `-u: -c: line 2: unexpected EOF` regardless of which `sh` is on PATH; cycle-24 PATH hypothesis disproven cycle 28/29. Fix applied in `lefthook.yml`: jobs now invoke `scripts/hook-just` by cwd-relative path, no `$()`/quotes. Verify pre-commit + pre-push run clean, then commits can move — never bypass with --no-verify)
+- [x] fix Windows lefthook failure (fixed cycle 29 in `lefthook.yml`: cwd-relative `scripts/hook-just`, no `$()`/quotes; pre-commit green through the real hook. Pre-push then exposed two timeout budgets, both handled cycle 32: dirty-tree snapshot `checkout-index` 900s — avoided by stashing held work for a clean-HEAD push; fast-guards `_run_job` 300s — fixed in `scripts/pre_push.py` with per-job `CheckJob.timeout`, fast guards at 900s after a measured 366s green rerun. Never bypass with --no-verify)
 - [ ] activate `hermes-agent main` Muse.ai side chat manually once (verified to exist via CDP 2026-12-22 cycle 24; scripted clicks do not switch threads) to unblock multi-model consensus + Muse.ai sweep
 
 ## near-term (this week)

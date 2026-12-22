@@ -1,5 +1,18 @@
 # changelog
 
+## 2.0.0-build.2 (2026-12-22, cycle 32)
+
+### fixed
+- `scripts/pre_push.py`: fast-guards job no longer dies at the flat 300s `_run_job` timeout on Windows — `CheckJob` now carries a per-job `timeout` (default 300s) and the `scripts/check` fast-guards job uses 900s, matching the snapshot budgets. The failing set (`case-collisions,health,shims,install-root`) was measured directly at 366s, exit 0.
+
+### verified
+- Go gates green uncached: `go vet` exit 0; `go test ./pkg/... ./cmd/... ./internal/... -count=1` all ok
+- Edge CDP `:9222` live (HTTP 200); dashboard `:9120` down, so the route crawl was not run
+
+### blocked (unchanged)
+- Muse.ai consensus + sweep: `hermes-agent main` thread still needs Robert's manual activation
+- 4 web parity files held in stash: host Node v24.23.0, repo needs >=26
+
 ## 2.0.0-build.2 (2026-12-22, cycle 29)
 
 ### fixed

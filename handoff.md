@@ -1,3 +1,21 @@
+# handoff — session 2026-12-22 (autonomous loop, cycle 32 — MASTER DIRECTIVE /loop 29m)
+
+## verified this cycle
+- Loop re-armed: cron `470a482c` (`*/29 * * * *`, permanent). Default sandbox still fails (`windows_elevated setup_required`); escalated shell ran everything below.
+- Fetch: `main` 3 ahead / 0 behind `origin/main`; 118 ahead / 78,461 behind `upstream/main`. No auto-merge (OWNER-DECISIONS #2). Go 1.27.5, Node v24.23.0, `VERSION.md` = `2.0.0-build.2`.
+- Go gates green uncached: `go vet ./pkg/... ./cmd/... ./internal/...` exit 0; `go test ./pkg/... ./cmd/... ./internal/... -count=1` exit 0 (all ok, `pkg/tools` 355s).
+- Dashboard `:9120` **down** (connection refused); Edge CDP `:9222` **live** (HTTP 200 `/json/list`). Route crawl not run while `:9120` is down. Muse.ai thread still not activatable by script — nothing posted/closed/reset.
+- **Push attempt 1 FAILED (root cause A):** dirty worktree (4 web parity files + untracked reports/`tmp-loop/`) forced the snapshot path in `scripts/pre_push.py`; full-tree `checkout-index` (~30k files) exceeded its 900s budget (`hermes-prepush-snap-*/tree` timeout, 1696s total). Work stashed safely as `stash@{0}` (`loop-cycle: hold web parity + untracked reports for clean-HEAD push`); tree verified clean, nothing dropped.
+- **Push attempt 2 FAILED (root cause B, fixed this cycle):** clean-HEAD fast lane ran `scripts/check --only case-collisions,health,shims,install-root` under `_run_job`'s flat 300s timeout; the disk-walking guards need 366s on this Windows host (measured directly, exit 0). Fix in `scripts/pre_push.py`: `CheckJob.timeout` (default 300s); the fast-guards job now carries 900s, matching the snapshot budgets. `py_compile` exit 0; guard rerun 366s green.
+- Pending at this entry: commit of the `pre_push.py` fix + this docs sync, clean-HEAD push (no `--no-verify`), then `stash pop` with read-back of the 4 web files. Web parity files remain blocked on Node ≥26 until Robert installs/approves it.
+
+## needs Robert (unchanged)
+- Open the `hermes-agent main` side chat on Muse.ai manually once to unblock multi-model consensus + Muse.ai sweep.
+- Node 26 install (or approve) to unblock the web parity commit check (4 files stay stashed/uncommitted).
+- Desktop Simple/Advanced ruling (P1) and web EnvPage toggle ruling (P1) — defaults show everything.
+- Upstream sync cadence (118 ahead / 78,461 behind and growing).
+
+---
 # handoff — session 2026-12-22 (autonomous loop, cycles 29-31 — MASTER DIRECTIVE /loop 29m)
 
 ## verified these cycles
