@@ -10,6 +10,7 @@
 - [ ] verify browser opens to correct dashboard url
 - [ ] verify clean shutdown terminates both go binary and python subprocess
 - [ ] verify dashboard detection skips re-spawn when already running
+- [ ] fix Windows pre-push lefthook failure (2026-12-22 cycle 23: `git push` blocked by pre-push hook `-u: -c: line 2: unexpected EOF while looking for matching ')'` in the fast changed-files job; commit stays local until the hook runs clean — do not bypass with --no-verify)
 
 ## near-term (this week)
 - [x] implement agent loop (pkg/agent/agent.go) - basic conversation handling

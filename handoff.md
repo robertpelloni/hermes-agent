@@ -1,3 +1,22 @@
+# handoff — session 2026-12-22 (autonomous loop, cycle 23 — MASTER DIRECTIVE /loop 29m)
+
+## verified this cycle
+- Loop re-armed in this session: cron `e758feaa` (`*/29 * * * *`, permanent). Session cron store started empty again — each new session must re-arm.
+- Shell: default sandbox still fails (`windows_elevated setup_required`); the escalated route works and ran everything below. System `python` (C:\Python315) cannot start the dashboard (`ModuleNotFoundError: ruamel`); `.venv\Scripts\python.exe` has the deps — use the venv (the Go launcher's `findPython` already prefers it).
+- Fetch done (`origin` + `upstream` separately): `main` is 1 ahead / 0 behind `origin/main` (`91eb31d2…` vs `f7d325c…`); 116 ahead / 78,308 behind `upstream/main` (behind grew 23 since cycle 22's 78,285). No auto-merge (OWNER-DECISIONS #2).
+- Go gates green uncached via escalated shell: `go vet ./pkg/... ./cmd/... ./internal/...` exit 0; `go test ./pkg/... ./cmd/... ./internal/... -count=1` exit 0 (all packages ok incl. `pkg/tools` 83.0s, `cmd/hermes` 25.2s). Host Go 1.27.5, Node v24.23.0 (web Node ≥26 gate still blocked). Go launcher built to TEMP (`hermes-desktop-cycle23.exe`, 17,669,120 bytes).
+- **Push blocked (new, P1):** `git push origin main` failed in the lefthook pre-push hook — `-u: -c: line 2: unexpected EOF while looking for matching ')'` in the "fast changed-files lint, typecheck, and guards" job (40.5s, exit 2). Not bypassed (no `--no-verify`); the cycle-22 commit stays local. Tracked in `TODO.md`.
+- Edge CDP `:9222` verified live (HTTP 200 `/json/list`): dashboard tab `A255595C…` (`/sessions?profile=default`) and Muse target `C77D49B4…` both still present. Dashboard `:9120` itself is down this cycle (connection refused, 10061): the cycle-22 dashboard died with its session. A fresh venv-Python dashboard start was attempted and had not bound within this cycle's probes (first-run web build; `web/dist` absent, `web/node_modules` present) — labelled **unknown**, not verified. Thread context on Muse.ai still unverifiable, so nothing was posted, closed, or reset; multi-model consensus + Muse.ai sweep remain blocked.
+- Gaps re-verified by reading: `pkg/gateway/gateway.go` ships only `CLIPlatform`; Telegram/Discord open. Desktop `apps/desktop/src/store/interface-mode.ts:43` still defaults to `advanced` blanket Simple/Advanced; web `web/src/pages/EnvPage.tsx:616` `showAdvanced` still defaults `true`. Both P1 rulings still await Robert. `VERSION.md` = `2.0.0-build.2` (unchanged). The 4 web parity files + untracked catch-up reports/`tmp-loop/` remain uncommitted (Node ≥26 check cannot run).
+
+## needs Robert
+- Windows pre-push lefthook failure above — pushes are blocked until the hook runs clean on this host.
+- Desktop Simple/Advanced ruling (P1) and web EnvPage toggle ruling (P1) — see cycle-2 entry below.
+- Launcher readiness window: approve raising the 60s dashboard wait (or pre-building `web/dist`) so first-run `--dashboard` does not time out during the web UI build.
+- Open a hermes-agent thread on Muse.ai (or authorise creating one) to unblock multi-model consensus and the Muse.ai internal-browser sweep.
+- Upstream sync cadence (116 ahead / 78,308 behind and growing).
+
+---
 # handoff — session 2026-12-22 (autonomous loop, cycle 22 — MASTER DIRECTIVE /loop 29m)
 
 ## verified this cycle
