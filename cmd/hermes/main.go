@@ -90,6 +90,16 @@ func newStdinScanner(r io.Reader) *bufio.Scanner {
 	return scanner
 }
 
+// dashboardArgs builds the Python dashboard invocation. The Python
+// CLI renamed its web-UI subcommand from "web" to "dashboard" and
+// dropped the "--tui" flag; spawning "web" exits instantly with
+// "'web' is not a `hermes` command" and the dashboard never binds, so
+// the launcher timed out waiting for a server that never started.
+// --no-open keeps browser opening with the launcher (openBrowser).
+func dashboardArgs(port string) []string {
+	return []string{"-m", "hermes_cli.main", "dashboard", "--port", port, "--no-open"}
+}
+
 // waitForDashboard probes baseURL up to attempts times and reports
 // whether it ever became ready, so the caller can fail instead of
 // claiming readiness for a server that never came up.
@@ -200,7 +210,7 @@ func main() {
 	fmt.Println()
 
 	// ----- mode handling ---------------------------------------------------
-	// default mode launches the full dashboard (web UI with embedded TUI).
+	// default mode runs the Go agent interactively (see parseMode).
 	// optional flags allow launching only specific harnesses.
 	mode, help, err := parseMode(os.Args[1:])
 	if err != nil {
@@ -258,10 +268,7 @@ func main() {
 
 		var dashboardCmd *exec.Cmd
 		if !dashRunning {
-			args := []string{"-m", "hermes_cli.main", "web", "--port", port, "--tui"}
-			if mode == "tui" {
-				// TUI flag already present in args above; keep it.
-			}
+			args := dashboardArgs(port)
 			fmt.Printf("  starting dashboard on %s ...\n", url)
 
 			dashboardCmd = exec.CommandContext(ctx, py, args...)

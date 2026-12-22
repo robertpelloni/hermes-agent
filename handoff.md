@@ -1,3 +1,44 @@
+# handoff — session 2026-12-22 (autonomous loop, cycle 22 — MASTER DIRECTIVE /loop 29m)
+
+## verified this cycle
+- Loop re-armed in this session: cron `cb42c188` (`*/29 * * * *`, permanent). Session cron store started empty again — each new session must re-arm.
+- **Shell route changed:** the default sandbox still fails (`windows_elevated setup_required`), but the escalated shell works — same route as cycle 20. Everything below that needed a shell ran through it, except one TEMP-binary launch that approval denied (noted below, not retried).
+- Fetch done properly (`git fetch origin` + `git fetch upstream` separately): `main` = 0/0 vs `origin/main` (`f7d325c…`); 115 ahead / 78,285 behind `upstream/main` (behind grew ~380 since cycle 20's 77,905). No auto-merge (OWNER-DECISIONS #2).
+- Go gates green uncached: `go vet ./pkg/... ./cmd/... ./internal/...` exit 0; `go test ./pkg/... ./cmd/... ./internal/... -count=1` exit 0 (25 ok + 1 no-test-files; `pkg/tools` 66.0s, `cmd/hermes` 7.8s). Host Go 1.27.5, Node v24.23.0 (web Node ≥26 gate still blocked).
+- **P0 fixed — dashboard launch (root cause found live):** the Go launcher spawned `python -m hermes_cli.main web --port 9120 --tui`; the current Python CLI exits instantly with `'web' is not a 'hermes' command` (renamed to `dashboard`, `--tui` dropped), so `:9120` never bound in any prior cycle. `cmd/hermes/main.go` now builds args via `dashboardArgs(port)` = `dashboard --port <port> --no-open` (browser opening stays with the launcher); stale default-mode comment fixed in the same file. New `TestDashboardArgsUsesCurrentSubcommand` passes and pins the retired tokens out.
+- **Dashboard verified up (first time in the loop):** a single clean Python `dashboard --port 9120 --no-open` run built the web UI (Node deps + vite build; no `web/dist` existed) and printed `HERMES_DASHBOARD_READY port=9120`; `GET http://127.0.0.1:9120/` → HTTP 200. All 20 routes (`/`, `/sessions`, `/files`, `/analytics`, `/models`, `/logs`, `/cron`, `/skills`, `/plugins`, `/mcp`, `/pairing`, `/channels`, `/webhooks`, `/system`, `/profiles`, `/profiles/new`, `/config`, `/env`, `/docs`, `/chat`) returned HTTP 200 (SPA shell; `/docs` a distinct 1011-byte body). This is HTTP-shell verification, not per-page render proof.
+- Edge CDP `:9222` verified live (Edg 159.0.4402.70): audit tab `A255595C…` opened on `http://127.0.0.1:9120/sessions`, title `Hermes Agent - Dashboard`, redirected to `?profile=default` — real browser render of the shell confirmed. Muse target `C77D49B4…` still present; thread context still unverifiable, so multi-model consensus + Muse.ai sweep remain blocked and nothing was posted, closed, or reset.
+- Hygiene: orphaned dashboard Pythons from the timed-out Go-launcher runs (PIDs 73672/123776, 118352/27596, plus hung 100048/122724) were killed by exact PID after a command-line match confirmed each was this cycle's `hermes_cli.main dashboard` instance; unrelated Python processes were left alone. The running dashboard (PYPID 68516 tree) was left up for Robert; it stops when killed or the host session ends.
+- Not verified: Go-launcher dashboard detection (skip-respawn when already running) and clean-shutdown behaviour — the escalated TEMP-binary launch was denied at approval this pass and was not routed around. Launcher end-to-end also needs a longer readiness window now that first-run dashboard startup includes a multi-minute web UI build (60s wait timed out even with correct args); follow-up in `TODO.md`.
+- Gaps unchanged: `pkg/gateway/gateway.go` ships only `CLIPlatform`; Telegram/Discord remain open. Desktop `apps/desktop/src/store/interface-mode.ts:43` still defaults to `advanced` blanket Simple/Advanced; both P1 rulings still await Robert. `VERSION.md` = `2.0.0-build.2` (unchanged). The 4 web parity files + untracked catch-up reports/`tmp-loop/` remain uncommitted (Node ≥26 check cannot run).
+
+## needs Robert
+- Desktop Simple/Advanced ruling (P1) and web EnvPage toggle ruling (P1) — see cycle-2 entry below.
+- Open a hermes-agent thread on Muse.ai (or authorise creating one) to unblock multi-model consensus and the Muse.ai internal-browser sweep.
+- Launcher readiness window: approve raising the 60s dashboard wait (or pre-building `web/dist`) so first-run `--dashboard` does not time out during the web UI build.
+- Upstream sync cadence (115 ahead / 78,285 behind and growing).
+- Default shell sandbox on this host still needs its elevated setup completed; the escalated route is the current workaround.
+
+---
+# handoff — session 2026-12-22 (autonomous loop, cycle 21 — MASTER DIRECTIVE /loop 29m)
+
+## verified this cycle
+- Loop re-armed in this session: cron `ad91866b` (`*/29 * * * *`, permanent). Session cron store started empty again — each new session must re-arm.
+- **Shell still down:** first `muse.powershell` call failed with `sandbox enforcement unavailable: windows_elevated setup_required: sandbox users are not ready`; per the runtime every later shell call fails the same way, so it was not retried. Git fetch/status, Go gates, dashboard launch, and commit/push could NOT run — nothing below claims otherwise. Read/search/fetch/edit tools work.
+- Edge CDP `:9222` verified live via read-only `GET /json/list` (HTTP 200 this pass): Muse target `C77D49B4…` (`https://muse.ai/`) is present — same id as cycles 15–20 — but the title alone does not prove a hermes-agent thread and thread context cannot be read without shell/CDP evaluate, so nothing was posted, closed, or reset. Dashboard `:9120` verified down this pass: `GET http://127.0.0.1:9120/` refused (OS error 10061). Multi-model consensus + Muse.ai sweep and the dual-agent QA crawl therefore remain blocked.
+- Git refs read back from disk: local `main` = `f7d325cad102f429e7aaf6931a5f53c1af95d87d` = `origin/main` (same value, moved since cycle 20's `24a205e5…`), `upstream/main` = `19bc33670d1bec48b015288d8d8d7a05d6f3cfd3` (unchanged); ahead/behind vs upstream unknown without shell. `.git/HEAD` = `ref: refs/heads/main`.
+- Gaps re-verified by reading: `pkg/gateway/gateway.go` ships only `CLIPlatform` (stdin/stdout, `/quit` ends session); Telegram/Discord platforms remain open. Desktop `apps/desktop/src/store/interface-mode.ts:43` still defaults to `advanced` (show-all) blanket Simple/Advanced system; web `web/src/pages/EnvPage.tsx:616` `showAdvanced` still defaults to `true` (show-all). Both P1 rulings still await Robert (unchanged).
+- Version source read back: `VERSION.md` = `2.0.0-build.2` (unchanged).
+- No code changed this cycle; this handoff entry is the only edit and stays uncommitted until the shell returns (autonomy ladder: no commit without passing checks).
+
+## needs Robert (unchanged)
+- Desktop Simple/Advanced ruling (P1) and web EnvPage toggle ruling (P1) — see cycle-2 entry below.
+- Open a hermes-agent thread on Muse.ai (or authorise creating one) to unblock multi-model consensus.
+- Start the dashboard (`.\hermes-desktop.exe --dashboard`) or authorise the launch to unblock the CDP route crawl.
+- Upstream sync cadence (drift growing; counts unknown while the shell is down).
+- Shell sandbox on this host needs its elevated setup completed before git/Go gates can run again.
+
+---
 # handoff — session 2026-12-22 (autonomous loop, cycle 20 — MASTER DIRECTIVE /loop 29m)
 
 ## verified this cycle

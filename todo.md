@@ -6,6 +6,7 @@
 - [x] verify provider routing selects correct providers (routing table printed live: anthropic/openai/google/openrouter rows — verified 2026-12-21)
 - [x] verify repo map generation works on project (fixed 2026-12-21 cycle 8: Generate no longer opens every file to count lines — full tree 29,956 files in 3.7s warm with identical top-10; foundation smoke prints the top-10 list live)
 - [ ] test go desktop binary on clean windows install
+- [ ] raise launcher dashboard readiness window (60s wait timed out during first-run web UI build, 2026-12-22 cycle 22: Python `dashboard` builds Node deps + web UI for minutes before binding; verified ready only via a direct long-probe run) or pre-build web/dist
 - [ ] verify browser opens to correct dashboard url
 - [ ] verify clean shutdown terminates both go binary and python subprocess
 - [ ] verify dashboard detection skips re-spawn when already running

@@ -180,6 +180,24 @@ func TestPrintUsageListsModes(t *testing.T) {
 	}
 }
 
+func TestDashboardArgsUsesCurrentSubcommand(t *testing.T) {
+	got := dashboardArgs("9120")
+	want := []string{"-m", "hermes_cli.main", "dashboard", "--port", "9120", "--no-open"}
+	if len(got) != len(want) {
+		t.Fatalf("dashboardArgs = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("dashboardArgs = %v, want %v", got, want)
+		}
+	}
+	for _, a := range got {
+		if a == "web" || a == "--tui" {
+			t.Fatalf("dashboardArgs %v contains retired token %q (Python CLI rejects it)", got, a)
+		}
+	}
+}
+
 func TestWaitForDashboardReturnsFalseWhenNeverReady(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
