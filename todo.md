@@ -6,11 +6,12 @@
 - [x] verify provider routing selects correct providers (routing table printed live: anthropic/openai/google/openrouter rows — verified 2026-12-21)
 - [x] verify repo map generation works on project (fixed 2026-12-21 cycle 8: Generate no longer opens every file to count lines — full tree 29,956 files in 3.7s warm with identical top-10; foundation smoke prints the top-10 list live)
 - [ ] test go desktop binary on clean windows install
-- [ ] raise launcher dashboard readiness window (60s wait timed out during first-run web UI build, 2026-12-22 cycle 22: Python `dashboard` builds Node deps + web UI for minutes before binding; verified ready only via a direct long-probe run) or pre-build web/dist
+- [x] raise launcher dashboard readiness window (fixed 2026-12-22 cycle 25: `waitForDashboardProcess` — 5 min while the spawned process lives, fail-fast on process exit; tests pass. Was: 60s wait timed out during first-run web UI build, cycle 22)
 - [ ] verify browser opens to correct dashboard url
 - [ ] verify clean shutdown terminates both go binary and python subprocess
 - [ ] verify dashboard detection skips re-spawn when already running
-- [ ] fix Windows pre-push lefthook failure (2026-12-22 cycle 23: `git push` blocked by pre-push hook `-u: -c: line 2: unexpected EOF while looking for matching ')'` in the fast changed-files job; commit stays local until the hook runs clean — do not bypass with --no-verify)
+- [ ] fix Windows lefthook failure (re-root-caused 2026-12-22 cycle 29: lefthook --verbose shows it runs `"C:\Program Files\Git\bin\sh.exe" -c "sh "$(env -u GIT_DIR …)/scripts/hook-just" …"` — the template's inner double quotes terminate lefthook's own `sh -c "..."` string, so `env -u` lands outside and the job dies `-u: -c: line 2: unexpected EOF` regardless of which `sh` is on PATH; cycle-24 PATH hypothesis disproven cycle 28/29. Fix applied in `lefthook.yml`: jobs now invoke `scripts/hook-just` by cwd-relative path, no `$()`/quotes. Verify pre-commit + pre-push run clean, then commits can move — never bypass with --no-verify)
+- [ ] activate `hermes-agent main` Muse.ai side chat manually once (verified to exist via CDP 2026-12-22 cycle 24; scripted clicks do not switch threads) to unblock multi-model consensus + Muse.ai sweep
 
 ## near-term (this week)
 - [x] implement agent loop (pkg/agent/agent.go) - basic conversation handling

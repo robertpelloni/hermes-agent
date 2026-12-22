@@ -1,3 +1,8 @@
+# This file itself stays LF: generate_shims.py byte-compares it, and with only
+# `* text=auto` + core.autocrlf=true a checkout rewrites it CRLF and the shims
+# check fails on a file nobody edited.
+.gitattributes text eol=lf
+
 # Auto-generated files — collapse diffs and exclude from language stats
 pnpm-lock.yaml linguist-generated=true
 **/package-lock.json linguist-generated=true
@@ -11,6 +16,17 @@ uv.lock text eol=lf
 Dockerfile  text eol=lf
 *.dockerfile text eol=lf
 docker/entrypoint.sh text eol=lf
+
+# Extensionless shell entry points under scripts/ (no *.sh suffix to match).
+# With only `* text=auto` they check out as CRLF under core.autocrlf=true on
+# Windows, so the shebang (#!/usr/bin/env bash) arrives as "bash\r" and every
+# git-hook job that execs them fails before its checks run.
+scripts/check            text eol=lf
+scripts/hermes-gateway   text eol=lf
+scripts/hermes-python    text eol=lf
+scripts/hook-just        text eol=lf
+scripts/run-in-hermes-env text eol=lf
+scripts/run-lefthook     text eol=lf
 
 # Every file git detects as text is stored with LF; the rules below also pin the checkout.
 * text=auto

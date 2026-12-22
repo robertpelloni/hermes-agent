@@ -840,13 +840,17 @@ def _judge_commit_snapshot(
         tree_dir.mkdir()
         index_file = Path(tmp) / "index"
         snap_env = {**os.environ, "GIT_DIR": git_dir, "GIT_INDEX_FILE": str(index_file)}
-        for git_args in (
-            ["git", "read-tree", local_sha],
-            ["git", "checkout-index", "-a", "-f", f"--prefix={tree_dir.as_posix()}/"],
+        # checkout-index materializes the whole tree (~30k files); on
+        # Windows hosts (line-ending conversion + AV scanning) that
+        # legitimately exceeds 300s, so it gets the same 900s budget
+        # as the check run below. read-tree stays at 300s (index-only).
+        for git_args, step_timeout in (
+            (["git", "read-tree", local_sha], 300),
+            (["git", "checkout-index", "-a", "-f", f"--prefix={tree_dir.as_posix()}/"], 900),
         ):
             step = subprocess.run(
                 git_args, cwd=repo, env=snap_env, capture_output=True, text=True,
-                stdin=subprocess.DEVNULL, timeout=300, check=False,
+                stdin=subprocess.DEVNULL, timeout=step_timeout, check=False,
             )
             if step.returncode != 0:
                 print(f"pre-push: {' '.join(git_args)} failed: {step.stderr.strip()}", file=sys.stderr)

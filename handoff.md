@@ -1,3 +1,71 @@
+# handoff — session 2026-12-22 (autonomous loop, cycles 29-31 — MASTER DIRECTIVE /loop 29m)
+
+## verified these cycles
+- Loop re-armed: cron `ec2bb728` (`*/29 * * * *`, permanent). Default sandbox still fails (`windows_elevated setup_required`); escalated shell ran everything below.
+- Fetch: `main` 2 ahead / 0 behind `origin/main`; 117 ahead / 78,461 behind `upstream/main`. No auto-merge (OWNER-DECISIONS #2). Go 1.27.5, Node v24.23.0.
+- Go gates green uncached (cycle 29, same Go HEAD since): `go vet ./pkg/... ./cmd/... ./internal/...` exit 0; `go test ./pkg/... ./cmd/... ./internal/... -count=1` all ok (`pkg/tools` 38.2s).
+- **Lefthook Windows failure FIXED (root cause proven, not the cycle-24 PATH theory):** `lefthook run pre-commit --verbose` shows lefthook executing `"C:\Program Files\Git\bin\sh.exe" -c "sh "$(env -u GIT_DIR git rev-parse --show-toplevel)/scripts/hook-just" …"` — the `{just}` template's inner double quotes terminate lefthook's own `sh -c "..."` string, `env -u` lands outside, job dies `-u: -c: line 2: unexpected EOF` on any `sh`. Fix in `lefthook.yml`: template removed; each job invokes `scripts/hook-just` by cwd-relative path (`scripts/`, `../scripts/`, `../../scripts/` per `root:`), no `$()`/quotes, also correct when the checkout path has spaces.
+- **Second blocker found by the fixed hook:** `move shims` failed `.gitattributes: differs from what generate_shims.py writes` — the file on disk was CRLF (130 CRLF vs generator's LF bytes) because `.gitattributes` itself had no `eol=lf` pin (`* text=auto` + `core.autocrlf=true`), so any git checkout rewrites it CRLF and the byte-compare fails on an unedited file. Fixed: `.gitattributes text eol=lf` self-pin; generator write + `--check` read back `CHECK:0`, CRLF count 0.
+- **Pre-commit green through the real hook:** `lefthook run pre-commit` exit 0 — `lint python` ✔ (ruff, all checks passed), `move shims` ✔; other jobs skipped (no matching staged files). Never `--no-verify`.
+- Edge CDP `:9222` live every cycle (Muse target `C77D49B4…` still on thread `841f6c0d…`, not `hermes-agent main`; nothing posted/closed/reset). Dashboard `:9120` down cycles 29-31 (connection refused; Edge tab is stale) — route crawl not run. Consensus + Muse.ai sweep still blocked on Robert's manual thread activation.
+- Core-docs secret scan: no matches. Gaps re-verified by reading: `pkg/gateway/gateway.go` only `CLIPlatform`; desktop `interface-mode.ts:43` blanket mode default `advanced`; web `EnvPage.tsx:616` `showAdvanced` default `true` — both P1 rulings still Robert's, defaults show everything.
+
+## needs Robert (unchanged)
+- Open the `hermes-agent main` side chat on Muse.ai manually once to unblock multi-model consensus + Muse.ai sweep.
+- Node 26 install (or approve) to unblock the web parity commit check (4 files stay uncommitted).
+- Desktop Simple/Advanced ruling (P1) and web EnvPage toggle ruling (P1).
+- Upstream sync cadence (117 ahead / 78,461 behind and growing).
+
+---
+# handoff — session 2026-12-22 (autonomous loop, cycle 28 — MASTER DIRECTIVE /loop 29m)
+
+## verified this cycle
+- Loop re-armed in this session: cron `3b22ff08` (`*/29 * * * *`, permanent). Default sandbox still fails (`windows_elevated setup_required`); escalated shell ran everything below.
+- Fetch done (`origin` + `upstream` separately; a stale `FETCH_HEAD.lock` from a dead process cleared on its own — no process killed): `main` 2 ahead / 0 behind `origin/main`; 117 ahead / 78,389 behind `upstream/main` (behind grew 46 since cycle 24). No auto-merge (OWNER-DECISIONS #2).
+- Go gates green uncached via escalated shell: `go vet ./pkg/... ./cmd/... ./internal/...` exit 0; `go test ./pkg/... ./cmd/... ./internal/... -count=1` exit 0 (all packages ok, `pkg/tools` 40.5s). Pending batch read back: launcher readiness (`waitForDashboardProcess`), `.gitattributes` LF pins, `scripts/pre_push.py` checkout-index 900s budget, web disabled-state titles (held, see below).
+- Dashboard `:9120` up (venv Python): `GET /` HTTP 200; all 20 routes (`/`, `/sessions`, `/files`, `/analytics`, `/models`, `/logs`, `/cron`, `/skills`, `/plugins`, `/mcp`, `/pairing`, `/channels`, `/webhooks`, `/system`, `/profiles`, `/profiles/new`, `/config`, `/env`, `/docs`, `/chat`) HTTP 200 (SPA shell 1782 B; `/docs` 1011 B). Edge CDP `:9222` live (33 targets); dashboard tab `A255595C…` present. This is HTTP-shell verification, not per-page render proof.
+- Muse.ai: target `C77D49B4…` open thread is `841f6c0d…` (not `hermes-agent main`); thread context still **unknown**, nothing posted, closed, or reset. Multi-model consensus + Muse.ai sweep remain blocked on manual activation (TODO).
+- Core-docs secret scan (key-pattern regex over the 11 root docs): no matches — nothing to move to the vault from those files.
+- **Commit blocked (P1, new evidence):** batch staged by name (`.gitattributes`, `changelog.md`, `cmd/hermes/main.go`, `cmd/hermes/main_test.go`, `scripts/pre_push.py`, `todo.md`, `handoff.md`; 4 web parity files + untracked reports/`tmp-loop/` left out). `git commit` failed in lefthook pre-commit (`lint python`, `move shims`: `-u: -c: line 2: unexpected EOF…`, exit 2) — **and failed identically with `C:\Program Files\Git\bin` first on PATH** (`sh` verified resolving to Git Bash; the `{just}` template's inner command verified working standalone under that `sh`). So the cycle-24 PATH hypothesis is disproven: the fault is inside lefthook's own job invocation on this host, not PATH order. Not bypassed (no `--no-verify`); staged batch stays staged for the next cycle. Needs Robert: repo-side `lefthook.yml` template change or host lefthook investigation.
+
+## needs Robert (unchanged)
+- Open the `hermes-agent main` side chat on Muse.ai manually once to unblock multi-model consensus + Muse.ai sweep.
+- Node 26 install (or approve) to unblock the web parity commit check (4 files stay uncommitted).
+- Desktop Simple/Advanced ruling (P1) and web EnvPage toggle ruling (P1) — defaults show everything, so live behaviour is parity-first compliant.
+- Upstream sync cadence (117 ahead / 78,389 behind and growing).
+
+---
+# handoff — session 2026-12-22 (autonomous loop, cycles 25-27 — MASTER DIRECTIVE /loop 29m)
+
+## verified these cycles
+- **Launcher readiness fixed (cycle 25):** `cmd/hermes/main.go` waited a flat 60s even when the spawned Python died instantly, and timed out during first-run web UI builds. New `waitForDashboardProcess` (5 min `dashboardReadyTimeout` while the process lives, fail-fast on process exit via a `Wait()` goroutine) + two tests (`TestWaitForDashboardProcessFailsFastOnExit`, `TestWaitForDashboardProcessSucceedsWhenReady`). `go vet ./cmd/hermes/` exit 0; dashboard test slice all PASS. Uncommitted (with the cycle-24 batch) pending the push gate below.
+- **Pre-push under Git Bash (cycles 24-27, no verdict yet):** first run (buffered `Select-Object -Last` pipe) printed nothing for ~40m and was stopped by the loop — **unknown**, not a hang proof (the pipe buffers until exit by construction). Streaming re-run (cycle 26) under `C:\Program Files\Git\bin\sh.exe` progresses visibly through PM setup (`uv` pinned, Python deps installing) and is still running at this entry; commit+push wait on its verdict. Never `--no-verify`.
+- Dashboard `:9120` re-verified HTTP 200 every cycle (25, 26, 27); Edge CDP `:9222` live (33-36 targets). Muse.ai `hermes-agent main` thread still not activatable by script (cycle-24 finding stands; nothing posted).
+- Node hunt (cycle 27): only Node v24.23.0 on host, no fnm/nvm — the web Node ≥26 gate is a hard host block; installing Node 26 is a machine change for Robert, not done silently. The 4 web parity files stay uncommitted.
+
+## needs Robert (unchanged from cycle 24, plus)
+- Node 26 install (or approve) to unblock the web parity commit check.
+
+---
+# handoff — session 2026-12-22 (autonomous loop, cycle 24 — MASTER DIRECTIVE /loop 29m)
+
+## verified this cycle
+- Loop re-armed in this session: cron `4fb76836` (`*/29 * * * *`, permanent). Session cron store started empty again — each new session must re-arm.
+- Fetch done (`origin` + `upstream` separately): `main` is 2 ahead / 0 behind `origin/main`; 117 ahead / 78,343 behind `upstream/main` (upstream `main` advanced `b17a92a..2c47f59` during fetch). No auto-merge (OWNER-DECISIONS #2).
+- Go gates green uncached via escalated shell: `go vet ./pkg/... ./cmd/... ./internal/...` exit 0; `go test ./pkg/... ./cmd/... ./internal/... -count=1` exit 0 (25 ok + 1 no-test-files; `pkg/tools` 106.1s). Host Go 1.27.5, Node v24.23.0 (web Node ≥26 gate still blocked).
+- **Pre-push lefthook failure root-caused (two layers):** (A) Host `sh` on PATH is `C:\w64devkit\bin\sh.exe` (BusyBox), which cannot parse lefthook's `{just}` template `sh "$(env -u GIT_DIR git rev-parse --show-toplevel)/scripts/hook-just"` — reproduced standalone: nested `sh "$(env -u …)"` → `-u: line 0: syntax error: unexpected end of file (expecting ")")`. The repo's hooks were authored against Git Bash (`C:\Program Files\Git\bin`). (B) Repo bug fixed: extensionless `scripts/{check,hermes-gateway,hermes-python,hook-just,run-in-hermes-env,run-lefthook}` carried only `* text=auto`, so under `core.autocrlf=true` they checked out CRLF and `#!/usr/bin/env bash` arrived as `bash\r`. `.gitattributes` now pins `eol=lf` for all six; working tree renormalized and read back `w/lf` for each. Push remains blocked under the default PATH (the check itself was not bypassed; no `--no-verify`).
+- **Dashboard verified up:** venv Python (` .venv\Scripts\python.exe -m hermes_cli.main dashboard --port 9120 --no-open`) bound `:9120`; `GET /` → HTTP 200. All 20 routes (`/`, `/sessions`, `/files`, `/analytics`, `/models`, `/logs`, `/cron`, `/skills`, `/plugins`, `/mcp`, `/pairing`, `/channels`, `/webhooks`, `/system`, `/profiles`, `/profiles/new`, `/config`, `/env`, `/docs`, `/chat`) returned HTTP 200 (SPA shell 1782 B; `/docs` distinct 1011 B). Edge audit tab `A255595C…` rendered the shell live (title `Hermes Agent - Dashboard`, full nav). One console warning captured: `HTTP 503 /api/sessions/stats` — "Session store is not initialized" because Gateway Status is Off / 0 active sessions (P2, expected without a running gateway). Page banner notes the Web Dashboard is deprecated in favour of `hermes webapp` + Desktop (upstream direction, noted not actioned).
+- **Muse.ai thread located:** Edge CDP `:9222` live (36 targets). Muse target `C77D49B4…` (`Chat — Bobbi`, `https://muse.ai/`) read via CDP `Runtime.evaluate`: the side-chat list contains `hermes-agent main` (with unread updates) — existence **verified**. Scripted activation (DOM click, CDP mouse, focus+Enter, synthetic pointer events on the `hatch-thread-row`) did not switch the open thread (still `thread/841f6c0d…`, FWBer content), so thread context remains **unknown** and nothing was posted, closed, or reset. Multi-model consensus + Muse.ai internal-browser sweep remain blocked on thread activation.
+- Web parity diff re-read (4 files, +12/−2, still uncommitted): disabled-state `title` explanations on Files/Pairing/Sessions pages + README unified-surface nav order — correct per parity-first zero-ambiguity; commit still waits on the Node ≥26 check.
+
+## needs Robert
+- Pre-push: approve a host PATH fix (Git Bash `sh` ahead of w64devkit) or a repo-side hook-template change, so `git push` can run its check. Until then pushes stay blocked by design.
+- Open the `hermes-agent main` side chat on Muse.ai manually once (scripted CDP clicks do not activate it) to unblock multi-model consensus and the Muse.ai sweep.
+- Desktop Simple/Advanced ruling (P1) and web EnvPage toggle ruling (P1) — see cycle-2 entry below. (Current defaults show everything, so the live behaviour is parity-first compliant; the blanket mode system itself is the open question.)
+- Launcher readiness window: approve raising the 60s dashboard wait (or pre-building `web/dist`) for first-run `--dashboard`.
+- Upstream sync cadence (117 ahead / 78,343 behind and growing).
+
+---
 # handoff — session 2026-12-22 (autonomous loop, cycle 23 — MASTER DIRECTIVE /loop 29m)
 
 ## verified this cycle

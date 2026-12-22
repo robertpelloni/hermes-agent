@@ -116,6 +116,37 @@ func waitForDashboard(baseURL string, attempts int, interval time.Duration) bool
 	return false
 }
 
+// dashboardReadyTimeout bounds the launcher's wait for a dashboard it
+// spawned. First run builds the web UI (Node deps + vite) before the
+// server binds, which takes minutes; the previous 60s window timed
+// out even though the process was healthy and still starting.
+const dashboardReadyTimeout = 5 * time.Minute
+
+// waitForDashboardProcess probes until the dashboard is ready, the
+// spawned process exits, or timeout elapses. A process that died
+// (bad args, missing deps) fails fast instead of burning the whole
+// window waiting for a server that will never come up.
+func waitForDashboardProcess(baseURL string, exited <-chan error, timeout, interval time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		if dashboardReadyAt(baseURL) {
+			return true
+		}
+		select {
+		case <-exited:
+			// One last probe: the server may have bound just
+			// before exiting (e.g. port conflict handoff).
+			return dashboardReadyAt(baseURL)
+		default:
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		fmt.Print(".")
+		time.Sleep(interval)
+	}
+}
+
 // browserCommandFor returns the OS opener command for url. The
 // previous form keyed off the OS environment variable and fell back
 // to xdg-open everywhere else, so on macOS (no xdg-open, and OS is
@@ -281,10 +312,13 @@ func main() {
 				log.Fatalf("failed to start dashboard: %v", err)
 			}
 
+			exited := make(chan error, 1)
+			go func() { exited <- dashboardCmd.Wait() }()
+
 			fmt.Print("  waiting for server")
-			if !waitForDashboard(url, 60, 1*time.Second) {
+			if !waitForDashboardProcess(url, exited, dashboardReadyTimeout, 1*time.Second) {
 				fmt.Println()
-				log.Fatalf("dashboard did not become ready at %s after 60 seconds; not opening browser", url)
+				log.Fatalf("dashboard did not become ready at %s within %s; not opening browser", url, dashboardReadyTimeout)
 			}
 			fmt.Println()
 		}

@@ -1,5 +1,26 @@
 # changelog
 
+## 2.0.0-build.2 (2026-12-22, cycle 29)
+
+### fixed
+- Windows lefthook pre-commit/pre-push: removed the `{just}` template (`sh "$(env -u GIT_DIR git rev-parse --show-toplevel)/scripts/hook-just"`) — lefthook wraps the run string in `sh -c "..."` on Windows, so the template's inner quotes terminated that string and every matching job died with `-u: -c: line 2: unexpected EOF` regardless of the `sh` on PATH. Jobs now invoke `scripts/hook-just` by cwd-relative path. `lefthook run pre-commit` passes (ruff + shims).
+- `.gitattributes` now pins itself `text eol=lf`: with only `* text=auto` under `core.autocrlf=true`, a checkout rewrote it CRLF and `generate_shims.py --check` (byte-compare) failed on an unedited file.
+
+## 2.0.0-build.2 (2026-12-22, cycle 24)
+
+### fixed
+- `.gitattributes`: extensionless shell entry points under `scripts/` (`check`, `hermes-gateway`, `hermes-python`, `hook-just`, `run-in-hermes-env`, `run-lefthook`) now pin `eol=lf`; under `core.autocrlf=true` they previously checked out CRLF, so `#!/usr/bin/env bash` arrived as `bash\r` and every git-hook job exec'ing them failed before its checks ran
+- Go launcher dashboard readiness: replaced the flat 60s wait with `waitForDashboardProcess` — 5 minutes while the spawned dashboard process lives (first-run web UI build), fail-fast when it exits; pinned by two new tests in `cmd/hermes`
+
+### verified
+- Go gates green uncached: `go vet` exit 0; `go test ./pkg/... ./cmd/... ./internal/... -count=1` all ok
+- dashboard `:9120` up via venv Python; all 20 routes HTTP 200; Edge CDP render of the shell confirmed (one 503 warning on `/api/sessions/stats` while the gateway is off)
+- Muse.ai `hermes-agent main` side chat located via CDP (context still unverified; nothing posted)
+
+### blocked (unchanged)
+- `git push`: pre-push hook cannot parse its `{just}` template under the host's w64devkit BusyBox `sh` (repo authored against Git Bash) — not bypassed
+- 4 web parity files uncommitted: host Node v24.23.0, repo needs >=26
+
 ## 2.0.0-build.2 (2026-12-21, cycles 9-10)
 
 ### verified

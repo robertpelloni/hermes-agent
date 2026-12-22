@@ -47,6 +47,33 @@ func TestWaitForDashboardSucceedsAfterRetries(t *testing.T) {
 	}
 }
 
+func TestWaitForDashboardProcessFailsFastOnExit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	exited := make(chan error, 1)
+	exited <- nil // process already gone, server never ready
+	start := time.Now()
+	if waitForDashboardProcess(srv.URL, exited, time.Minute, time.Millisecond) {
+		t.Fatal("expected not ready when process exited without serving 200")
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("expected fast fail on process exit, waited %s", elapsed)
+	}
+}
+
+func TestWaitForDashboardProcessSucceedsWhenReady(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	exited := make(chan error, 1) // process still running
+	if !waitForDashboardProcess(srv.URL, exited, time.Minute, time.Millisecond) {
+		t.Fatal("expected ready when server returns 200")
+	}
+}
+
 func TestNewStdinScannerReadsLongLine(t *testing.T) {
 	long := strings.Repeat("a", 100*1024)
 	scanner := newStdinScanner(strings.NewReader(long + "\n"))
