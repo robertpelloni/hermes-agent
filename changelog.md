@@ -10,6 +10,7 @@
 - `tests/ci/test_check_line_endings.py`: 5 passed (new timeout-reports-exit-2 test included; 65.9s after the grep pruning, was 156.6s)
 - `check_line_endings.py --base origin/main` direct run: exit 0, no CRLF offenders, 13.3s (was 137.7-770.1s); `py_compile` OK for both edited scripts
 - Fetch: `main` 4 ahead / 0 behind `origin/main`; 119 ahead / 78,644 behind `upstream/main` (no merge, OWNER-DECISIONS #2)
+- Push landed: `f7d325cad10..72eb0af9c29`, pre-push 8 checks ok in 274.95s; stash popped and read back (4 web parity files +12/−2, still held on Node ≥26)
 
 ## 2.0.0-build.2 (2026-12-22, cycle 32)
 
