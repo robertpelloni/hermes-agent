@@ -4,10 +4,11 @@
 
 ### fixed
 - Push attempt after cycle 32 failed in the `line-endings (--base)` pre-push job: when the pushed range touches `.gitattributes`, `check_line_endings.py` fails open to a full-index `git ls-files --eol` scan, which takes 234.3s over 29,980 tracked files on this Windows host (measured directly, exit 0) and died at its internal 120s timeout as an uncaught `TimeoutExpired` traceback. The git timeout in `scripts/ci/check_line_endings.py` is now 900s (matching the other full-tree budgets), timeouts in the scoped diff also fail open, a timed-out scan reports exit 2 instead of a traceback, and the `line-endings` job in `scripts/pre_push.py` carries `timeout=900`. The fast-guards job from cycle 32 passed in that same attempt (502.15s).
+- The 900s raise alone still failed the next push: `ls-files --eol` measured 137.7-770.1s standalone (it re-reads every tracked file) and exceeded 900s under parallel disk contention with the other guards, and `pre_push.py`'s `_run_job` crashed the whole run on the timeout. Root fix: `offenders()` now prunes the scan with `git grep --cached -l -F <CR>` (only 233 of 29,980 index blobs contain a CR, and a `crlf`/`mixed` blob must be one of them; ~20s), then runs the unchanged `ls-files --eol` verdict logic on just those candidates, falling back to the full scan if grep is unavailable. `_run_job` now reports a timed-out job as failed (124) instead of raising. Direct check: 13.3s, exit 0.
 
 ### verified
-- `tests/ci/test_check_line_endings.py`: 5 passed (new timeout-reports-exit-2 test included)
-- `check_line_endings.py --base origin/main` direct run: exit 0, no CRLF offenders; `py_compile` OK for both edited scripts
+- `tests/ci/test_check_line_endings.py`: 5 passed (new timeout-reports-exit-2 test included; 65.9s after the grep pruning, was 156.6s)
+- `check_line_endings.py --base origin/main` direct run: exit 0, no CRLF offenders, 13.3s (was 137.7-770.1s); `py_compile` OK for both edited scripts
 - Fetch: `main` 4 ahead / 0 behind `origin/main`; 119 ahead / 78,644 behind `upstream/main` (no merge, OWNER-DECISIONS #2)
 
 ## 2.0.0-build.2 (2026-12-22, cycle 32)

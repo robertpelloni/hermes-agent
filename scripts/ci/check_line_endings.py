@@ -71,24 +71,67 @@ def _changed_paths(root: Path, base: str) -> set[str] | None:
     return changed
 
 
+def _cr_candidate_paths(root: Path) -> list[str] | None:
+    """Index paths whose stored blob contains a CR byte, or None to fall back.
+
+    A blob can only be stored ``crlf``/``mixed`` if it contains a CR, so this
+    ``git grep --cached`` set (measured ~20s on this tree) is a strict superset
+    of the offenders. It prunes the full ``git ls-files --eol`` scan, which
+    re-reads every tracked file and takes 138-770s on a Windows host. The
+    ``ls-files`` pass below still makes every verdict.
+    """
+    try:
+        proc = subprocess.run(
+            ["git", "grep", "--cached", "-l", "-z", "-F", "\r"],
+            cwd=root, capture_output=True, stdin=subprocess.DEVNULL,
+            timeout=_GIT_TIMEOUT, check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if proc.returncode == 1:
+        return []
+    if proc.returncode != 0:
+        return None
+    return sorted(
+        p.decode("utf-8", errors="surrogateescape") for p in proc.stdout.split(b"\0") if p
+    )
+
+
+def _eol_records(root: Path, paths: list[str] | None) -> list[bytes]:
+    records: list[bytes] = []
+    chunks: list[list[str] | None] = [None] if paths is None else [
+        paths[i : i + 500] for i in range(0, len(paths), 500)
+    ]
+    for chunk in chunks:
+        cmd = ["git", "ls-files", "--eol", "-z"]
+        if chunk is not None:
+            cmd.extend(["--", *(f":(literal){path}" for path in chunk)])
+        try:
+            proc = subprocess.run(cmd, cwd=root, capture_output=True,
+                                  stdin=subprocess.DEVNULL, timeout=_GIT_TIMEOUT, check=False)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"git ls-files --eol timed out after {_GIT_TIMEOUT}s") from exc
+        if proc.returncode != 0:
+            raise RuntimeError(proc.stderr.decode("utf-8", errors="replace").strip())
+        records.extend(r for r in proc.stdout.split(b"\0") if r)
+    return records
+
+
 def offenders(root: Path, base: str | None = None) -> list[str]:
     changed = _changed_paths(root, base) if base else None
     if changed is not None and not changed:
         return []
-    cmd = ["git", "ls-files", "--eol", "-z"]
+    paths: list[str] | None = None
     if changed is not None and len(changed) <= 500:
-        cmd.extend(["--", *(f":(literal){path}" for path in sorted(changed))])
-    try:
-        proc = subprocess.run(cmd, cwd=root, capture_output=True,
-                              stdin=subprocess.DEVNULL, timeout=_GIT_TIMEOUT, check=False)
-    except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"git ls-files --eol timed out after {_GIT_TIMEOUT}s") from exc
-    if proc.returncode != 0:
-        raise RuntimeError(proc.stderr.decode("utf-8", errors="replace").strip())
+        paths = sorted(changed)
+    else:
+        candidates = _cr_candidate_paths(root)
+        if candidates is not None:
+            paths = [p for p in candidates if changed is None or p in changed]
+            if not paths:
+                return []
     found = []
-    for record in proc.stdout.split(b"\0"):
-        if not record:
-            continue
+    for record in _eol_records(root, paths):
         info, _, path = record.decode("utf-8", errors="surrogateescape").partition("\t")
         if changed is not None and path not in changed:
             continue

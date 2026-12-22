@@ -662,18 +662,23 @@ def plan_checks(
 
 def _run_job(job: CheckJob, env: dict[str, str] | None = None) -> tuple[CheckJob, int, str, float]:
     t0 = time.monotonic()
-    proc = subprocess.run(
-        list(job.argv),
-        cwd=job.cwd,
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        stdin=subprocess.DEVNULL,
-        timeout=job.timeout,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            list(job.argv),
+            cwd=job.cwd,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            stdin=subprocess.DEVNULL,
+            timeout=job.timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        # Report as a failed job instead of crashing the whole run with a
+        # traceback that hides every other job's result (2026-12-22 cycle 33).
+        return job, 124, f"timed out after {job.timeout}s", time.monotonic() - t0
     elapsed = time.monotonic() - t0
     return job, proc.returncode, (proc.stdout + proc.stderr).strip(), elapsed
 
